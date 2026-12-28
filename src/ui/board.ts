@@ -1,7 +1,7 @@
 /** 画布：模块卡片、藤蔓连线，以及平移、缩放、选择、接线等全部手势。 */
 import type { Engine, PlayedNote } from '../audio/engine';
 import { GEO, knobCols, MODULES, moduleSize, mustDef, portOffset, selectCols, type ModuleDef, type ParamValue, type Signal } from '../core/modules';
-import { addMod, compatible, connect, connectError, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, removeMods, renameMod, setParam, type Cable, type Mod, type Project } from '../core/project';
+import { addMod, compatible, connect, connectError, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Mod, type Project } from '../core/project';
 import { clamp, flower, h, icon, s, toast } from './dom';
 import { createKnob, type Knob } from './knob';
 import type { Store } from './store';
@@ -184,6 +184,10 @@ export class Board {
       if (!(e.target as Element).closest('button,input')) this.rename(m.id);
     });
     if (m.type !== 'out') {
+      const mute = h('button', { type: 'button', class: 'node-mute', 'aria-label': `静音${def.name}`, title: '只让这个模块安静', 'aria-pressed': 'false' }, icon('mute'));
+      mute.addEventListener('pointerdown', (e) => e.stopPropagation());
+      mute.addEventListener('click', () => this.store.edit(toggleMute(this.store.project, m.id)));
+      head.append(mute);
       const del = h('button', { type: 'button', class: 'node-del', 'aria-label': `删除${def.name}`, title: '删除' }, icon('close'));
       del.addEventListener('pointerdown', (e) => e.stopPropagation());
       del.addEventListener('click', () => this.store.edit(removeMods(this.store.project, [m.id])));
@@ -239,6 +243,10 @@ export class Board {
   private updateNode(v: NodeView, m: Mod): void {
     const fresh = v.shown === -1;
     if (fresh || v.mod.x !== m.x || v.mod.y !== m.y) v.el.style.transform = `translate(${m.x}px,${m.y}px)`;
+    if (fresh || v.mod.muted !== m.muted) {
+      v.el.classList.toggle('muted', !!m.muted);
+      v.el.querySelector('.node-mute')?.setAttribute('aria-pressed', String(!!m.muted));
+    }
     if (fresh || v.mod.label !== m.label) {
       v.name.textContent = modName(m);
       v.kind.textContent = m.label ? mustDef(m.type).name : '';
@@ -668,7 +676,8 @@ export class Board {
       if (e.target === this.el || e.target === this.world || (e.target as Element).classList.contains('cables')) this.openMenu(e.clientX, e.clientY, null);
     });
     this.el.addEventListener('pointerdown', (e) => {
-      if (e.button > 1) return;
+      // 浮在画布上的按钮和引导卡片自己处理点击；一旦捕获指针，它们就收不到 click 了
+      if (e.button > 1 || (e.target !== this.el && !this.world.contains(e.target as Node))) return;
       this.closeMenu();
       (document.activeElement as HTMLElement | null)?.blur?.();
       if (this.linking) this.endLink();

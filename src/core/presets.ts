@@ -2,7 +2,7 @@
 import type { Params } from './modules';
 import { addMod, applyScene, autoLayout, connect, emptyProject, renameMod, setParam, type Project } from './project';
 
-interface Recipe {
+export interface Recipe {
   id: string;
   title: string;
   desc: string;
@@ -203,7 +203,7 @@ const RECIPES: readonly Recipe[] = [
   },
 ];
 
-function build(r: Recipe): Project {
+export function buildRecipe(r: Recipe): Project {
   let p: Project = { ...emptyProject(), name: r.title, bpm: r.bpm, swing: r.swing ?? 0, root: r.root, scale: r.scale, seed: r.seed };
   if (r.level) p = setParam(p, 'out1', 'level', r.level);
   const ids: Record<string, string> = { out: 'out1' };
@@ -236,4 +236,4 @@ function build(r: Recipe): Project {
 }
 const NOTE_TYPES = new Set(['prob', 'euclid', 'markov', 'chord', 'cell', 'text', 'keys', 'arp', 'shift']);
 
-export const PRESETS = RECIPES.map((r) => ({ id: r.id, title: r.title, desc: r.desc, make: () => build(r) }));
+export const PRESETS = RECIPES.map((r) => ({ id: r.id, title: r.title, desc: r.desc, make: () => buildRecipe(r) }));

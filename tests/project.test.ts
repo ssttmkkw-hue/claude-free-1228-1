@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { growGarden } from '../src/core/grow';
 import { exportMidi, performBars, varLen } from '../src/core/midi';
 import { MODULES, moduleSize } from '../src/core/modules';
 import { Performer } from '../src/core/performer';
-import { addMod, applyScene, autoLayout, connect, connectError, duplicateMods, emptyProject, enterScene, findMod, parseProject, removeMods, sceneAtBar, serializeProject, setParam, type Project } from '../src/core/project';
+import { addMod, applyScene, autoLayout, connect, connectError, duplicateMods, emptyProject, enterScene, findMod, parseProject, removeMods, sceneAtBar, serializeProject, setParam, toggleMute, type Project } from '../src/core/project';
 import { PRESETS } from '../src/core/presets';
 import { getScale, inScale } from '../src/core/theory';
 import { encodeWav } from '../src/core/wav';
@@ -182,5 +183,37 @@ describe('布局', () => {
         expect(a.x + s.w <= b.x || b.x + t.w <= a.x || a.y + s.h <= b.y || b.y + t.h <= a.y).toBe(true);
       }
     }
+  });
+});
+
+describe('随机花园', () => {
+  it('五百颗种子都能长成合法、有声、不超量的工程', () => {
+    for (let i = 0; i < 500; i++) {
+      const p = growGarden(`试种-${i}`);
+      expect(parseProject(JSON.parse(serializeProject(p))).mods).toEqual(p.mods);
+      expect(p.cables.some((c) => c.to === 'out1')).toBe(true);
+      // 除主输出外，没有哪个模块的输出悬空
+      for (const m of p.mods) if (m.type !== 'out') expect(p.cables.some((c) => c.from === m.id)).toBe(true);
+      if (i % 10 === 0) {
+        const ev = performBars(p, 16);
+        expect(ev.length).toBeGreaterThan(8);
+        for (const e of ev) for (const n of e.notes) expect(n > 14 && n < 118).toBe(true);
+      }
+    }
+  });
+  it('同名必同貌', () => expect(growGarden('雨荷-1')).toEqual(growGarden('雨荷-1')));
+});
+
+describe('静音', () => {
+  it('不出声，但不打乱旋律位置', () => {
+    const p = add(emptyProject(), 'markov');
+    const all = performBars(p, 8);
+    expect(performBars(toggleMute(p, 'markov1'), 8)).toEqual([]);
+    const perf = new Performer(toggleMute(p, 'markov1'));
+    for (let t = 0; t < 384; t++) perf.tick(t);
+    perf.update(p);
+    const late = [];
+    for (let t = 384; t < 768; t++) late.push(...perf.tick(t).map((e) => e.notes));
+    expect(late).toEqual(all.filter((e) => e.tick >= 384).map((e) => e.notes));
   });
 });

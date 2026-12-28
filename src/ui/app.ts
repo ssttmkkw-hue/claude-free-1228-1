@@ -6,6 +6,7 @@ import { MODULES, moduleDef, mustDef } from '../core/modules';
 import { fromUnit } from './knob';
 import { PRESETS } from '../core/presets';
 import { arrangementBars, autoLayout, applyScene, clearScene, emptyProject, enterScene, findMod, LIMITS, modName, parseProject, SCENE_NAMES, serializeProject, setParam, setSceneBars, type Project } from '../core/project';
+import { growGarden } from '../core/grow';
 import { randomSeedName } from '../core/rng';
 import { degreeToMidi, getScale, NOTE_NAMES, quantize, SCALES } from '../core/theory';
 import { encodeWav } from '../core/wav';
@@ -303,11 +304,13 @@ export async function startApp(root: HTMLElement): Promise<void> {
     void play();
   };
   function openPresets(): void {
+    const grow = h('button', { type: 'button', class: 'preset wild' }, icon('dice'), h('b', {}, '随机长一座'), h('span', {}, '撒一把没人见过的种子，每次都是全新的花园'));
+    grow.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(growGarden(randomSeedName())); });
     const d = dialog('选一座花园', h('div', { class: 'presets' }, ...PRESETS.map((x, i) => {
       const b = h('button', { type: 'button', class: `preset p${i % 4}` }, flower(4 + (i % 6), ''), h('b', {}, x.title), h('span', {}, x.desc));
       b.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(x.make()); });
       return b;
-    })), h('p', { class: 'note' }, '选好就会开始播放。当前的作品可以用撤销找回来。'));
+    }), grow), h('p', { class: 'note' }, '选好就会开始播放。当前的作品可以用撤销找回来。'));
   }
   function openScene(i: number): void {
     const sc = store.project.scenes[i];
@@ -488,6 +491,6 @@ export async function startApp(root: HTMLElement): Promise<void> {
   if (shared) toast(`已打开分享的花园：${shared.name}`);
   else if (!saved && !readFlag('visited')) openWelcome();
   // 供自动化检查读取内部状态
-  (window as unknown as Record<string, unknown>).__garden = { store, engine, board, presets: PRESETS, renderProject };
+  (window as unknown as Record<string, unknown>).__garden = { store, engine, board, presets: PRESETS, renderProject, growGarden };
 }
 const formatTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;

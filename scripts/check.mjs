@@ -68,10 +68,30 @@ ok('引导完成', await page.locator('.tour h2').textContent() === '你的花�
 ok('旋律在响', (await maxPeak(1200)) > 0.05);
 await shot('03-tour-done');
 await page.getByRole('button', { name: '继续自己玩' }).click();
+ok('引导卡片能关闭', !(await page.locator('.tour').isVisible()));
+const scale = () => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.world')).transform).a);
+const k0 = await scale();
+await page.getByRole('button', { name: '放大' }).click();
+ok('缩放按钮有效', (await scale()) > k0);
+await page.getByRole('button', { name: '看全景（F）' }).click();
+await page.mouse.move(700, 760);
+await page.mouse.wheel(0, 240);
+ok('滚轮缩放有效', (await scale()) < k0);
+await page.keyboard.press('f');
+await page.getByRole('button', { name: '帮助' }).click();
+await page.getByRole('button', { name: '重新走一遍三步引导' }).click();
+for (let i = 0; i < 3; i++) await page.getByRole('button', { name: '帮我做这一步' }).click();
+ok('“帮我做这一步”能走完引导', await page.locator('.tour h2').textContent() === '你的花园开始唱歌了');
+await page.getByRole('button', { name: '继续自己玩' }).click();
 
 // ── 编辑 ──
 const count = () => page.evaluate(() => [window.__garden.store.project.mods.length, window.__garden.store.project.cables.length].join());
 const before = await count();
+await page.locator('.node[data-id="osc1"] header').click();
+await page.locator('.sel-bar button', { hasText: '复制' }).click();
+ok('复制按钮有效', (await count()) === '4,2', await count());
+await page.locator('.sel-bar button', { hasText: '删除' }).click();
+ok('删除按钮有效', (await count()) === before, await count());
 await page.locator('.node[data-id="osc1"] header').click();
 await page.keyboard.press('Delete');
 ok('删除模块带走连线', (await count()) === '2,0', await count());
@@ -94,6 +114,7 @@ ok('静音按钮状态', (await page.locator('.mute').getAttribute('aria-pressed
 await page.locator('.mute').click();
 
 // ── 预设：实时 + 离线 ──
+// 两次渲染应当一致；比特破碎的取整会把浮点误差放大到一个量化档，所以阈值留到 5e-3
 const presets = await page.evaluate(() => window.__garden.presets.map((p) => [p.id, p.title]));
 for (const [i, [id, title]] of presets.entries()) {
   await page.getByRole('button', { name: '预设', exact: true }).click();
@@ -123,7 +144,7 @@ for (const [i, [id, title]] of presets.entries()) {
     for (let k = 0; k < L.length; k++) diff = Math.max(diff, Math.abs(L[k] - L2[k]));
     return { peak, rms: 20 * Math.log10(Math.sqrt(sum / n)), dc: mean / n, bad, jump, diff };
   }, id);
-  ok(`预设 ${title}`, live > 0.02 && stat.bad === 0 && stat.peak <= 0.951 && stat.peak > 0.15 && Math.abs(stat.dc) < 0.01,
+  ok(`预设 ${title}`, live > 0.02 && stat.bad === 0 && stat.peak <= 0.951 && stat.peak > 0.15 && Math.abs(stat.dc) < 0.01 && stat.diff < 5e-3,
     `现场 ${live.toFixed(2)} 峰值 ${stat.peak.toFixed(2)} 响度 ${stat.rms.toFixed(1)}dB 直流 ${stat.dc.toFixed(4)} 两次渲染差 ${stat.diff.toExponential(1)}`);
 }
 
@@ -146,6 +167,64 @@ const drift = await page.evaluate(async () => {
   return { n: ts.length, err: Math.max(...ts.map((t) => { const k = (t - ts[0]) / step; return Math.abs(k - Math.round(k)) * step; })) };
 });
 ok('主线程卡顿时节奏不漂移', drift.n > 60 && drift.err < 1e-6, `${drift.n} 个音，最大误差 ${(drift.err * 1000).toFixed(4)}ms`);
+
+// ── 后台标签页：提前量放宽 ──
+const ahead = await page.evaluate(async () => {
+  const { engine } = window.__garden;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await new Promise((r) => setTimeout(r, 100));
+  const lead = engine.clock.timeOf(engine.nextTick) - engine.time;
+  delete document.hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+  return lead;
+});
+ok('切到后台时提前排好音符', ahead > 2, `${ahead.toFixed(2)} 秒`);
+
+// ── 随机花园、模块静音、键盘与 MIDI ──
+await page.getByRole('button', { name: '预设', exact: true }).click();
+await page.locator('.preset.wild').click();
+await page.waitForTimeout(3000);
+await shot('p-grown');
+ok('随机花园会响', (await maxPeak(2500)) > 0.02);
+await page.evaluate(async () => {
+  let handler;
+  window.__cc = (...bytes) => handler.onmidimessage({ data: new Uint8Array(bytes) });
+  navigator.requestMIDIAccess = async () => ({ inputs: new Map([['x', (handler = {})]]) });
+  const { store, board } = window.__garden;
+  const { parse } = JSON;
+  const blank = parse(JSON.stringify(store.project));
+  store.load({ ...blank, name: '弹奏', mods: blank.mods.filter((m) => m.type === 'out'), cables: [], arrange: false, scale: 'gong', root: 0 });
+  board.fit();
+  board.add('keys');
+  board.add('osc');
+});
+await drag(await center(dot('keys1', 'out', 'note')), await center(dot('osc1', 'in', 'note')));
+await drag(await center(dot('osc1', 'out', 'out')), await center(dot('out1', 'in', 'in')));
+await page.waitForTimeout(900);
+ok('没弹时安静', (await maxPeak(400)) < 0.005);
+await page.keyboard.press('g');
+ok('电脑键盘能弹', (await maxPeak(300)) > 0.05);
+await page.locator('.keys-midi').click();
+await page.waitForTimeout(1200);
+await page.evaluate(() => window.__cc(0x90, 61, 110));
+ok('MIDI 键盘能弹', (await maxPeak(300)) > 0.05);
+await page.locator('.node[data-id="osc1"] .knob', { hasText: '音量' }).click({ button: 'right', position: { x: 24, y: 5 } });
+await page.waitForTimeout(100);
+await page.evaluate(() => { window.__cc(0xb0, 21, 64); window.__cc(0xb0, 21, 127); });
+ok('MIDI 旋钮绑定', (await page.evaluate(() => window.__garden.store.project.mods.find((m) => m.id === 'osc1').params.level)) === 100);
+await page.waitForTimeout(1000);
+await page.locator('.node[data-id="osc1"] header').hover();
+await page.locator('.node[data-id="osc1"] .node-mute').click();
+await page.waitForTimeout(250);
+await page.keyboard.press('g');
+ok('单个模块可静音', (await maxPeak(300)) < 0.005);
+await page.locator('.node[data-id="osc1"] header .node-name').dblclick();
+await page.keyboard.type('小号');
+await page.keyboard.press('Enter');
+ok('模块可改名', (await page.locator('.node[data-id="osc1"] .node-name').textContent()) === '小号');
+await shot('10-keys');
+await page.evaluate(() => { const g = window.__garden; g.store.load(g.presets.find((p) => p.id === 'techno').make()); g.board.fit(); });
 
 // ── 全屏花园 ──
 await page.getByRole('button', { name: '全屏花园' }).click();

@@ -97,6 +97,11 @@ export class Rack {
       if (fresh || slot.mod.params !== m.params || slot.wired !== wired || prev?.bpm !== p.bpm || prev?.root !== p.root) {
         slot.inst.update({ params: m.params, wired: wiredSet, bpm: p.bpm, root: p.root, time });
       }
+      if (fresh ? m.muted : slot.mod.muted !== m.muted) {
+        const g = slot.inst.out.gain;
+        if (fresh) g.value = 0;
+        else g.setTargetAtTime(m.muted ? 0 : 1, time, 0.02);
+      }
       slot.mod = m;
       slot.wired = wired;
     }

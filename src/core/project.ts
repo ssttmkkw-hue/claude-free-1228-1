@@ -7,6 +7,8 @@ export interface Mod {
   readonly type: string;
   /** 用户起的名字；没起名时显示模块类型 */
   readonly label?: string;
+  /** 静音：音序器照常往前走但不出声 */
+  readonly muted?: true;
   readonly x: number;
   readonly y: number;
   readonly params: Readonly<Params>;
@@ -103,6 +105,16 @@ export function renameMod(p: Project, id: string, label: string): Project {
       if (m.id !== id) return m;
       const { label: _, ...rest } = m;
       return text && text !== mustDef(m.type).name ? { ...rest, label: text } : rest;
+    }),
+  };
+}
+export function toggleMute(p: Project, id: string): Project {
+  return {
+    ...p,
+    mods: p.mods.map((m) => {
+      if (m.id !== id) return m;
+      const { muted, ...rest } = m;
+      return muted ? rest : { ...rest, muted: true };
     }),
   };
 }
@@ -304,7 +316,7 @@ export function parseProject(raw: unknown): Project {
     if (m.type === 'out' && mods.some((x) => x.type === 'out')) continue;
     seen.add(m.id);
     const label = typeof m.label === 'string' ? m.label.trim().slice(0, LABEL_MAX) : '';
-    mods.push({ id: m.id, type: m.type, ...(label && { label }), x: Math.round(numIn(m.x, -1e5, 1e5, 0)), y: Math.round(numIn(m.y, -1e5, 1e5, 0)), params: cleanAll(m.type, m.params) });
+    mods.push({ id: m.id, type: m.type, ...(label && { label }), ...(m.muted === true && { muted: true as const }), x: Math.round(numIn(m.x, -1e5, 1e5, 0)), y: Math.round(numIn(m.y, -1e5, 1e5, 0)), params: cleanAll(m.type, m.params) });
   }
   const str = (v: unknown, max: number, fallback: string) => (typeof v === 'string' && v.trim() ? v.slice(0, max) : fallback);
   let p: Project = {

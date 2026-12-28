@@ -86,8 +86,10 @@ export class Performer {
     for (const e of live) (emitted.get(e.from) ?? emitted.set(e.from, []).get(e.from)!).push(e);
     for (const m of this.order) {
       const input = this.sources.get(m.id)!.flatMap((s) => emitted.get(s) ?? []);
+      // 静音时也要运行：取消静音后旋律仍在它本该在的位置
       const out = this.run(m, tick, input);
-      if (out.length) emitted.set(m.id, [...(emitted.get(m.id) ?? []), ...out]);
+      if (m.muted) emitted.delete(m.id);
+      else if (out.length) emitted.set(m.id, [...(emitted.get(m.id) ?? []), ...out]);
     }
     return [...emitted.values()].flat();
   }

@@ -581,34 +581,54 @@ const delay: Factory = ({ ctx }) => {
   mono.channelCount = 1;
   mono.channelCountMode = 'explicit';
   input.connect(mono);
-  const make = () => {
-    const line = ctx.createDelay(4.2);
-    const pan = ctx.createStereoPanner();
+  /*
+   * 乒乓回声：左边在 T、3T、5T…，右边在 2T、4T、6T…
+   * 直觉的写法是两条延迟线互相反馈，但那样环里有两个入口，浏览器先算哪条并不确定，
+   * 回声会随机错开一个渲染块。这里让环只含一条 2T 的延迟线、只从 hub 进入，结果就是确定的。
+   */
+  const toneAndFade = () => {
     const tone = ctx.createBiquadFilter();
     tone.type = 'lowpass';
     tone.Q.value = 0;
-    const fb = gain(ctx, 0);
-    line.connect(tone).connect(fb);
-    line.connect(pan).connect(mix.wet);
-    return { line, pan, tone, fb };
+    const fade = gain(ctx, 0);
+    tone.connect(fade);
+    return { tone, fade };
   };
-  const a = make();
-  const b = make();
-  mono.connect(a.line);
-  a.fb.connect(b.line);
-  b.fb.connect(a.line);
+  const panner = (from: AudioNode) => {
+    const p = ctx.createStereoPanner();
+    from.connect(p).connect(mix.wet);
+    return p;
+  };
+  const first = ctx.createDelay(4.2);
+  const second = ctx.createDelay(4.2);
+  const loop = ctx.createDelay(8.4);
+  const hub = gain(ctx);
+  const stages = [toneAndFade(), toneAndFade(), toneAndFade()];
+  mono.connect(first).connect(hub);
+  hub.connect(stages[0].tone);
+  stages[0].fade.connect(stages[1].tone);
+  stages[1].fade.connect(loop).connect(hub);
+  hub.connect(stages[2].tone);
+  stages[2].fade.connect(second);
+  const left = panner(hub);
+  const right = panner(second);
+  /** 环路自身带来一个渲染块的延迟，要从延迟时间里扣掉 */
+  const block = 128 / ctx.sampleRate;
   return {
     inputs: { in: input },
     out,
     update(u) {
       const seconds = Math.min(4.15, (DELAY_TIMES[num(u, 'time')].beats * 60) / u.bpm);
       const width = num(u, 'ping') === 1 ? 0.75 : 0;
-      for (const [k, side] of [[a, -1], [b, 1]] as const) {
-        m.move(k.line.delayTime, seconds, u.time, 0.08);
+      m.move(first.delayTime, seconds, u.time, 0.08);
+      m.move(second.delayTime, seconds, u.time, 0.08);
+      m.move(loop.delayTime, seconds * 2 - block, u.time, 0.08);
+      for (const k of stages) {
         m.move(k.tone.frequency, num(u, 'tone'), u.time);
-        m.move(k.fb.gain, num(u, 'feedback') / 100, u.time);
-        m.move(k.pan.pan, side * width, u.time);
+        m.move(k.fade.gain, num(u, 'feedback') / 100, u.time);
       }
+      m.move(left.pan, -width, u.time);
+      m.move(right.pan, width, u.time);
       mix.set(m, num(u, 'mix') / 100, u.time);
       m.done();
     },
