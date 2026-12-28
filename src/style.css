@@ -59,6 +59,12 @@ input[type='range'] { padding: 0; min-height: 0; border: 0; background: none; ac
 .play { min-width: 86px; }
 .mute { min-width: 86px; }
 .mute[aria-pressed='true'] { background: #5a2f27; border-color: var(--cv); }
+.rec { min-width: 80px; padding: 0 10px; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--cv); }
+.rec[aria-pressed='true'] { background: #5a2f27; border-color: var(--cv); }
+.rec[aria-pressed='true'] .rec-dot { border-radius: 2px; animation: breathe-dot 1.2s ease-in-out infinite; }
+@keyframes breathe-dot { 50% { opacity: .35; } }
+.place { min-width: 44px; text-align: center; color: var(--muted); }
 .project-name { width: 190px; background: none; border-color: transparent; font-family: var(--serif); font-size: 16px; }
 .project-name:hover { border-color: var(--line); }
 .group { display: flex; gap: 4px; }
@@ -233,6 +239,10 @@ dialog h3 { font-size: 15px; margin-bottom: 8px; }
 .preset span { color: var(--muted); font-size: 13px; }
 .p0 { --hue: var(--note); } .p1 { --hue: var(--audio); } .p2 { --hue: var(--cv); } .p3 { --hue: var(--fx); }
 .slots { list-style: none; margin: 10px 0 0; padding: 0; max-height: 210px; overflow: auto; }
+.slots .sure { border-color: var(--cv); color: var(--cv); }
+.replaced { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.replaced summary { cursor: pointer; }
+.replaced .slots { color: var(--text); font-size: 14px; }
 .slots li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .slots li > span { flex: 1; min-width: 0; display: grid; }
 .slots b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -286,7 +296,7 @@ progress { width: 100%; margin-top: 10px; accent-color: var(--audio); }
   .node-del, .node-mute { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hint, .port.hint i { animation: none !important; }
+  .hint, .port.hint i, .rec-dot { animation: none !important; }
   .port.hint i { box-shadow: 0 0 0 6px color-mix(in srgb, var(--sig) 40%, transparent); }
   .toast, .palette { transition: none; }
 }

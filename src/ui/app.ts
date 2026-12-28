@@ -4,8 +4,10 @@ import { renderProject } from '../audio/offline';
 import { exportMidi } from '../core/midi';
 import { MODULES, moduleDef, mustDef } from '../core/modules';
 import { fromUnit } from './knob';
+import { silenceReason } from '../core/diagnose';
 import { PRESETS } from '../core/presets';
 import { arrangementBars, autoLayout, applyScene, clearScene, emptyProject, enterScene, findMod, LIMITS, modName, parseProject, SCENE_NAMES, serializeProject, setParam, setSceneBars, type Project } from '../core/project';
+import { PPQ } from '../core/clock';
 import { growGarden } from '../core/grow';
 import { randomSeedName } from '../core/rng';
 import { degreeToMidi, getScale, NOTE_NAMES, quantize, SCALES } from '../core/theory';
@@ -14,7 +16,7 @@ import { Board, CATEGORY_CLASS } from './board';
 import { clamp, download, flower, h, icon, toast, type IconName } from './dom';
 import { Garden } from './garden';
 import { Scope } from './scope';
-import { deleteSlot, fromShareHash, listSlots, loadAuto, readFlag, saveAuto, saveSlot, toShareHash, writeFlag } from './storage';
+import { deleteSlot, fromShareHash, keepReplaced, listReplaced, listSlots, loadAuto, readFlag, saveAuto, saveSlot, toShareHash, writeFlag, type Slot } from './storage';
 import { Store } from './store';
 import { Tour } from './tour';
 
@@ -42,14 +44,17 @@ function dialog(title: string, ...body: (Node | string | false | null)[]): HTMLD
 }
 
 export async function startApp(root: HTMLElement): Promise<void> {
-  let shared: Project | null = null;
-  if (location.hash.startsWith('#g=')) {
-    shared = await fromShareHash(location.hash).catch(() => null);
-    if (!shared) setTimeout(() => toast('分享链接已损坏，没能打开'), 300);
+  /** 取走网址里的分享内容；没有或已损坏则返回 null */
+  const takeShared = async (): Promise<Project | null> => {
+    if (!location.hash.startsWith('#g=')) return null;
+    const p = await fromShareHash(location.hash).catch(() => null);
+    if (!p) setTimeout(() => toast('分享链接已损坏，没能打开'), 300);
     history.replaceState(null, '', location.pathname + location.search);
-  }
+    return p;
+  };
+  const shared = await takeShared();
   const saved = loadAuto();
-  const store = new Store(shared ?? saved ?? PRESETS[0].make());
+  const store = new Store(saved ?? shared ?? PRESETS[0].make());
   const engine = new Engine(store.project);
 
   // ── 播放 ──
@@ -57,7 +62,26 @@ export async function startApp(root: HTMLElement): Promise<void> {
     console.error(e);
     toast('浏览器没能启动声音，请再点一次播放');
   });
-  const toggle = () => (engine.playing ? engine.stop() : void play());
+  const toggle = () => {
+    if (engine.playing) return engine.stop();
+    const why = engine.muted ? '现在是静音，按 M 恢复声音' : silenceReason(store.project);
+    if (why) toast(why);
+    void play();
+  };
+  const toggleRecord = async () => {
+    if (engine.isRecording) return engine.finishRecording();
+    try {
+      if (await engine.record()) toast('正在录音，尽管转旋钮、换场景。再点一次结束');
+      else toast('这个浏览器不支持录音，可以用“工程”里的导出 WAV');
+    } catch (e) {
+      console.error(e);
+      toast('没能开始录音，请再试一次');
+    }
+  };
+  engine.onRecorded = (wav, seconds, full) => {
+    download(`${store.project.name} 现场.wav`, wav, 'audio/wav');
+    toast(`${full ? '录满 10 分钟，已自动保存' : '录音已保存'}（${formatTime(seconds)}）`);
+  };
   const playKey = async (modId: string, midi: number, vel: number) => {
     const m = findMod(store.project, modId);
     if (!m) return;
@@ -70,7 +94,12 @@ export async function startApp(root: HTMLElement): Promise<void> {
   };
 
   // ── MIDI ──
-  const ccMap: Record<string, string> = JSON.parse(readFlag('cc') ?? '{}');
+  const ccMap: Record<string, string> = {};
+  try {
+    Object.assign(ccMap, JSON.parse(readFlag('cc') ?? '{}'));
+  } catch {
+    // 绑定记录坏了就重新绑，不该拦住整个应用
+  }
   let learning: string | null = null;
   let midiReady = false;
   const onMidi = (e: MIDIMessageEvent) => {
@@ -89,7 +118,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
         writeFlag('cc', JSON.stringify(ccMap));
         toast(`已绑定到 MIDI 旋钮 CC ${a}`);
       }
-      const [id, key] = (ccMap[a] ?? '').split('.');
+      const [id, key] = String(ccMap[a] ?? '').split('.');
       const m = findMod(store.project, id);
       const d = m && moduleDef(m.type)!.params.find((x) => x.id === key);
       if (d?.kind === 'knob') store.edit(setParam(store.project, id, key, fromUnit(d, b / 127)), `cc${a}`);
@@ -140,13 +169,19 @@ export async function startApp(root: HTMLElement): Promise<void> {
   // ── 顶栏第一行 ──
   const playBtn = button('播放', toggle, { cls: 'primary play', title: '播放或停止（空格）' });
   const muteBtn = button('静音', () => engine.setMuted(!engine.muted), { cls: 'mute', title: '一键静音（M）' });
-  const undoBtn = button('撤销', () => store.undo(), { icon: 'undo', hideLabel: true, title: '撤销（Ctrl+Z）' });
-  const redoBtn = button('重做', () => store.redo(), { icon: 'redo', hideLabel: true, title: '重做（Ctrl+Shift+Z）' });
+  const recBtn = button('录音', () => void toggleRecord(), { cls: 'rec', title: '录下现场演奏，存成 WAV（R）' });
+  const recText = h('span', {}, '录音');
+  recBtn.replaceChildren(h('i', { class: 'rec-dot' }), recText);
+  const place = h('span', { class: 'place', title: '小节 . 拍' }, '1.1');
+  const undo = () => { if (store.undo()) board.fit(); };
+  const redo = () => { if (store.redo()) board.fit(); };
+  const undoBtn = button('撤销', undo, { icon: 'undo', hideLabel: true, title: '撤销（Ctrl+Z）' });
+  const redoBtn = button('重做', redo, { icon: 'redo', hideLabel: true, title: '重做（Ctrl+Shift+Z）' });
   const nameInput = h('input', { class: 'project-name', maxlength: 60, 'aria-label': '工程名', spellcheck: 'false' });
   nameInput.addEventListener('change', () => store.edit({ ...store.project, name: nameInput.value.trim() || '未命名花园' }));
   const top = h('header', { class: 'top' },
     h('div', { class: 'brand' }, flower(5, 'c-audio'), h('h1', {}, '声纹花园')),
-    playBtn, muteBtn, nameInput,
+    playBtn, muteBtn, recBtn, place, nameInput,
     h('div', { class: 'group' }, undoBtn, redoBtn, button('整理', () => { store.edit(autoLayout(store.project, board.aspect)); board.fit(); }, { icon: 'tidy', title: '按信号流向自动排好模块' })),
     h('div', { class: 'spacer' }),
     button('预设', () => openPresets()), button('工程', () => openFiles()), button('全屏花园', () => { garden.show(); if (!engine.playing) void play(); }), button('帮助', () => openHelp()));
@@ -192,6 +227,9 @@ export async function startApp(root: HTMLElement): Promise<void> {
     field('速度', bpm, bpmSlide), field('摇摆', swing), field('主音', rootSel), field('音阶', scaleSel),
     h('div', { class: 'rule' }, h('label', { class: 'rule' }, h('span', {}, '种子'), seed), button('换一颗种子', () => plant(randomSeedName()), { icon: 'dice', hideLabel: true })),
     h('div', { class: 'rule scenes' }, h('span', {}, '场景'), ...sceneBtns, arrange));
+
+  // 回车确认后交还焦点，空格等快捷键立刻可用
+  for (const el of [nameInput, bpm, seed]) el.addEventListener('keydown', (e) => e.key === 'Enter' && !e.isComposing && el.blur());
 
   // ── 模块库 ──
   const palette = h('nav', { class: 'palette', 'aria-label': '模块库' });
@@ -244,7 +282,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
   const zoom = h('div', { class: 'zoom' },
     button('放大', () => board.zoomAt(1.25), { icon: 'plus', hideLabel: true }), button('缩小', () => board.zoomAt(0.8), { icon: 'minus', hideLabel: true }), button('看全景（F）', () => board.fit(), { icon: 'fit', hideLabel: true }));
 
-  const tour = new Tour(store, board, () => void play(), () => openPresets(), () => writeFlag('visited', '1'));
+  const tour = new Tour(store, board, () => void play(), () => openPresets(), () => writeFlag('visited', '1'), (p) => replace(p));
   board.el.append(selBar, zoom, tour.el, paletteToggle);
   root.append(top, rules, h('div', { class: 'stage' }, palette, board.el), scope.el, garden.el);
 
@@ -253,6 +291,8 @@ export async function startApp(root: HTMLElement): Promise<void> {
     playBtn.replaceChildren(icon(engine.playing ? 'stop' : 'play'), h('span', {}, engine.playing ? '停止' : '播放'));
     muteBtn.replaceChildren(icon(engine.muted ? 'mute' : 'sound'), h('span', {}, engine.muted ? '已静音' : '静音'));
     muteBtn.setAttribute('aria-pressed', String(engine.muted));
+    recBtn.setAttribute('aria-pressed', String(engine.isRecording));
+    if (!engine.isRecording) recText.textContent = '录音';
   };
   engine.onState = () => {
     syncTop();
@@ -260,7 +300,9 @@ export async function startApp(root: HTMLElement): Promise<void> {
   };
   const syncProject = (p: Project) => {
     const put = (el: HTMLInputElement | HTMLSelectElement, v: string | number) => {
-      if (el.value !== String(v) && !(el === document.activeElement && el === nameInput)) el.value = String(v);
+      // 正在打字的输入框不去动它：场景自动轮换时也会走到这里
+      const typing = el === document.activeElement && (el === nameInput || el === seed || el === bpm);
+      if (el.value !== String(v) && !typing) el.value = String(v);
     };
     put(bpm, Number(p.bpm.toFixed(1)));
     put(bpmSlide, Math.round(p.bpm));
@@ -281,29 +323,41 @@ export async function startApp(root: HTMLElement): Promise<void> {
   };
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let warned = false;
+  /** 当前作品有没有改过；没改过的预设被换掉不必备份 */
+  let dirty = !!saved && readFlag('dirty') !== '0';
+  const replace = (p: Project) => {
+    if (dirty && store.project.mods.length > 1) keepReplaced(store.project);
+    store.load(p);
+    dirty = false;
+  };
   const flush = () => {
     clearTimeout(saveTimer);
     saveTimer = undefined;
+    writeFlag('dirty', dirty ? '1' : '0');
     if (!saveAuto(store.project) && !warned) {
       warned = true;
       toast('浏览器不允许保存，关闭前请导出工程文件');
     }
   };
+  const saveSoon = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flush, 500);
+  };
   store.subscribe((p, why) => {
+    if (why !== 'scene') dirty = true;
     if (why === 'load') {
       board.resetPlayheads();
       void engine.load(p);
     } else engine.update(p);
     syncProject(p);
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(flush, 500);
+    saveSoon();
   });
   window.addEventListener('pagehide', () => saveTimer && flush());
 
   // ── 对话框 ──
   const openWith = (p: Project) => {
-    tour.active && tour.stop();
-    store.load(p);
+    if (tour.active) tour.stop();
+    replace(p);
     board.fit();
     void play();
   };
@@ -314,7 +368,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
       const b = h('button', { type: 'button', class: `preset p${i % 4}` }, flower(4 + (i % 6), ''), h('b', {}, x.title), h('span', {}, x.desc));
       b.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(autoLayout(x.make(), board.aspect)); });
       return b;
-    }), grow), h('p', { class: 'note' }, '选好就会开始播放。当前的作品可以用撤销找回来。'));
+    }), grow), h('p', { class: 'note' }, '选好就会开始播放。当前的作品可以用撤销找回，改过的还会留在“工程 → 最近换下的作品”。'));
   }
   function openScene(i: number): void {
     const sc = store.project.scenes[i];
@@ -328,14 +382,46 @@ export async function startApp(root: HTMLElement): Promise<void> {
   }
   function openFiles(): void {
     const list = h('ul', { class: 'slots' });
+    const old = h('details', { class: 'replaced' });
+    const row = (x: Slot, ...more: Node[]) => h('li', {},
+      h('span', {}, h('b', {}, x.name), h('small', {}, new Date(x.savedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }))),
+      button('打开', () => { try { openWith(parseProject(x.project)); d.close(); } catch { toast('这份存档已损坏'); } }), ...more);
     const refresh = () => {
       const slots = listSlots();
-      list.replaceChildren(...(slots.length ? slots.map((x) => h('li', {},
-        h('span', {}, h('b', {}, x.name), h('small', {}, new Date(x.savedAt).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }))),
-        button('打开', () => { try { openWith(parseProject(x.project)); d.close(); } catch { toast('这份存档已损坏'); } }),
-        button(`删除存档 ${x.name}`, () => { deleteSlot(x.name); refresh(); }, { icon: 'trash', hideLabel: true }))) : [h('li', { class: 'empty' }, '还没有存档。平时的改动会自动保存，这里用来留住不同的版本。')]));
+      const gone = listReplaced();
+      old.hidden = !gone.length;
+      old.replaceChildren(h('summary', {}, `最近换下的作品（${gone.length}）`), h('ul', { class: 'slots' }, ...gone.map((x) => row(x))));
+      list.replaceChildren(...(slots.length ? slots.map((x) => {
+        const del = button(`删除存档 ${x.name}`, () => {
+          // 删除没有撤销，所以要点两下
+          if (del.classList.contains('sure')) {
+            deleteSlot(x.name);
+            return refresh();
+          }
+          del.classList.add('sure');
+          del.replaceChildren('确认删除');
+          del.setAttribute('aria-label', `确认删除存档 ${x.name}`);
+          setTimeout(() => {
+            del.classList.remove('sure');
+            del.replaceChildren(icon('trash'));
+            del.setAttribute('aria-label', `删除存档 ${x.name}`);
+          }, 3000);
+        }, { icon: 'trash', hideLabel: true });
+        return row(x, del);
+      }) : [h('li', { class: 'empty' }, '还没有存档。平时的改动会自动保存，这里用来留住不同的版本。')]));
+      syncSave();
     };
     const name = h('input', { value: store.project.name, maxlength: 60, 'aria-label': '存档名' });
+    const saveBtn = button('保存', () => {
+      const n = name.value.trim() || '未命名花园';
+      const over = listSlots().some((x) => x.name === n);
+      if (n !== store.project.name) store.edit({ ...store.project, name: n });
+      toast(saveSlot(store.project) ? `${over ? '已覆盖' : '已保存'}“${n}”` : '保存失败：浏览器存储不可用或已满');
+      refresh();
+    }, { cls: 'primary' });
+    // 同名会盖掉旧存档，按钮上先说清楚
+    const syncSave = () => { saveBtn.textContent = listSlots().some((x) => x.name === (name.value.trim() || '未命名花园')) ? '覆盖同名存档' : '保存'; };
+    name.addEventListener('input', syncSave);
     const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
     file.addEventListener('change', async () => {
       const f = file.files?.[0];
@@ -379,12 +465,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
       toast(ok ? '链接已复制，整座花园都在里面' : '请手动复制下面的链接');
     };
     const d = dialog('工程',
-      h('section', {}, h('h3', {}, '存档'), h('div', { class: 'row' }, name, button('保存', () => {
-        const n = name.value.trim() || '未命名花园';
-        if (n !== store.project.name) store.edit({ ...store.project, name: n });
-        toast(saveSlot(store.project) ? `已保存“${n}”` : '保存失败：浏览器存储不可用或已满');
-        refresh();
-      }, { cls: 'primary' }), button('新建空白', () => { store.load(emptyProject()); board.fit(); d.close(); })), list),
+      h('section', {}, h('h3', {}, '存档'), h('div', { class: 'row' }, name, saveBtn, button('新建空白', () => { if (tour.active) tour.stop(); replace(emptyProject()); board.fit(); d.close(); })), list, old),
       h('section', {}, h('h3', {}, '导出声音'), h('div', { class: 'row' }, bars, wav, button('导出 MIDI', () => {
         download(`${store.project.name}.mid`, exportMidi(store.project, Number(bars.value)) as Uint8Array<ArrayBuffer>, 'audio/midi');
         toast('MIDI 已导出，可拖进任何编曲软件');
@@ -394,7 +475,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
     refresh();
   }
   function openHelp(): void {
-    const keys: [string, string][] = [['空格', '播放或停止'], ['M', '静音'], ['F', '看全景'], ['Ctrl+Z / Ctrl+Shift+Z', '撤销 / 重做'], ['Ctrl+D', '复制所选模块'], ['Ctrl+A', '全选'], ['Delete', '删除所选模块或连线'], ['Shift+拖动空白', '框选'], ['双击空白', '在此处添加模块'], ['双击模块标题', '给模块改名'], ['A–L', '弹奏“键盘输入”模块'], ['Esc', '取消接线或选择']];
+    const keys: [string, string][] = [['空格', '播放或停止'], ['M', '静音'], ['R', '开始或结束录音'], ['F', '看全景'], ['Ctrl+Z / Ctrl+Shift+Z', '撤销 / 重做'], ['Ctrl+D', '就地复制所选模块'], ['Ctrl+C / Ctrl+V', '复制、粘贴模块，可跨标签页'], ['Ctrl+A', '全选'], ['Delete', '删除所选模块或连线'], ['Shift+拖动空白', '框选'], ['双击空白', '在此处添加模块'], ['双击模块标题', '给模块改名'], ['A–L', '弹奏“键盘输入”模块'], ['Esc', '取消接线或选择']];
     const d = dialog('怎么玩',
       h('div', { class: 'legend' },
         h('p', {}, h('i', { class: 'dot sig-note' }), h('b', {}, '音符线'), '告诉别人“现在唱哪个音”，从音序器出发。'),
@@ -422,15 +503,21 @@ export async function startApp(root: HTMLElement): Promise<void> {
     if (document.querySelector('dialog[open]')) return;
     if (garden.open) {
       if (e.key === 'Escape') garden.hide();
-      if (e.key === ' ' && t.tagName !== 'BUTTON') toggle();
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key === ' ') {
+        // 焦点默认在“返回”按钮上，空格仍应是播放或停止
+        e.preventDefault();
+        toggle();
+      } else if (e.key.toLowerCase() === 'm') engine.setMuted(!engine.muted);
+      else if (e.key.toLowerCase() === 'r') void toggleRecord();
       return;
     }
     if (t.closest('input:not([type=range]),textarea,select')) return;
     const cmd = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (cmd) {
-      if (key === 'z') e.shiftKey ? store.redo() : store.undo();
-      else if (key === 'y') store.redo();
+      if (key === 'z') e.shiftKey ? redo() : undo();
+      else if (key === 'y') redo();
       else if (key === 'd') board.duplicateSelection();
       else if (key === 'a') board.selectAll();
       else if (key === 's') openFiles();
@@ -443,7 +530,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
       // 键盘聚焦在按钮上时，空格仍归按钮
       if (t.closest('button') && t.matches(':focus-visible')) return;
       e.preventDefault();
-      toggle();
+      if (!e.repeat) toggle();
     } else if (key === 'delete' || key === 'backspace') board.deleteSelection();
     else if (key === 'escape') board.cancel();
     else if (!e.repeat) {
@@ -452,7 +539,22 @@ export async function startApp(root: HTMLElement): Promise<void> {
       if (deg >= 0 && keys.length) keys.forEach((m) => keyDegree(m.id, deg));
       else if (key === 'm') engine.setMuted(!engine.muted);
       else if (key === 'f') board.fit();
+      else if (key === 'r') void toggleRecord();
     }
+  });
+  const busy = (e: Event) => !!document.querySelector('dialog[open]') || garden.open || !!(e.target as Element | null)?.closest?.('input,textarea,select');
+  window.addEventListener('copy', (e) => {
+    const text = busy(e) ? null : board.copyText();
+    if (!text || !e.clipboardData) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', text);
+    toast('已复制，可以贴到这里或另一座花园');
+  });
+  window.addEventListener('paste', (e) => {
+    const text = busy(e) ? '' : (e.clipboardData?.getData('text/plain') ?? '');
+    if (!text) return;
+    e.preventDefault();
+    if (!board.pasteText(text)) toast('剪贴板里没有可以种下的模块');
   });
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', async (e) => {
@@ -468,12 +570,20 @@ export async function startApp(root: HTMLElement): Promise<void> {
 
   // ── 主循环 ──
   let last = performance.now();
+  let shownAt = '';
   const loop = (now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     const notes = engine.drainNotes();
     const scene = engine.drainScene();
     if (scene !== null && scene !== store.project.scene) store.amend(applyScene(store.project, scene));
+    const beat = Math.floor(engine.position / PPQ);
+    const at = `${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}`;
+    if (at !== shownAt) place.textContent = shownAt = at;
+    if (engine.isRecording) {
+      const text = formatTime(engine.recorded);
+      if (text !== recText.textContent) recText.textContent = text;
+    }
     if (garden.open) {
       garden.notes(notes);
       garden.frame();
@@ -492,9 +602,24 @@ export async function startApp(root: HTMLElement): Promise<void> {
     board.fit();
     loop(performance.now());
   });
-  if (shared) toast(`已打开分享的花园：${shared.name}`);
+  const openShared = (p: Project) => {
+    if (tour.active) tour.stop();
+    if (p !== store.project) replace(p);
+    saveSoon();
+    board.fit();
+    toast(`已打开分享的花园：${p.name}`);
+  };
+  // 在已经打开的标签页里贴入分享链接，浏览器不会刷新页面
+  window.addEventListener('hashchange', async () => {
+    const p = await takeShared();
+    if (p) openShared(p);
+  });
+  if (shared) openShared(shared);
   else if (!saved && !readFlag('visited')) openWelcome();
   // 供自动化检查读取内部状态
   (window as unknown as Record<string, unknown>).__garden = { store, engine, board, presets: PRESETS, renderProject, growGarden };
 }
-const formatTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
+const formatTime = (sec: number) => {
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};

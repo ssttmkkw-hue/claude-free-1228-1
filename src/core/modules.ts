@@ -347,7 +347,8 @@ export function cleanParam(def: ParamDef, value: unknown): ParamValue {
     typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
   switch (def.kind) {
     case 'knob':
-      return num(value, def.min, def.max, def.def);
+      // 步数、宽度这类整数参数若带小数，音序器会取到不存在的格子
+      return def.step === 1 ? Math.round(num(value, def.min, def.max, def.def)) : num(value, def.min, def.max, def.def);
     case 'select':
       return Math.round(num(value, 0, def.options.length - 1, def.def));
     case 'steps':

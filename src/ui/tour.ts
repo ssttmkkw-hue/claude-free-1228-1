@@ -24,8 +24,8 @@ const place = (p: Project, type: string, dx: number, dy: number) => {
 
 const STEPS: Step[] = [
   {
-    title: '种下一个声音', text: '点一下左边的“振荡器”。它是最基本的声源，就像一根会响的弦。',
-    done: (p) => !!first(p, 'osc'), targets: () => ['.palette [data-type="osc"]'],
+    title: '种下一个声音', text: '点一下模块库里的“振荡器”（手机上先点左下角“添加模块”）。它是最基本的声源，就像一根会响的弦。',
+    done: (p) => !!first(p, 'osc'), targets: () => ['.palette [data-type="osc"]', '.palette-toggle'],
     help: (p) => place(p, 'osc', -320, -60).project,
   },
   {
@@ -35,9 +35,9 @@ const STEPS: Step[] = [
     help: (p) => connect(p, first(p, 'osc')!.id, 'out', outId(p), 'in').project,
   },
   {
-    title: '让它自己演奏', text: '再点左边的“概率音序器”，把它的“音符”圆点拖到振荡器的“音符”圆点。旋律就开始了。',
+    title: '让它自己演奏', text: '再从模块库点一个“概率音序器”，把它的“音符”圆点拖到振荡器的“音符”圆点。旋律就开始了。',
     done: (p) => linked(p, 'prob', 'osc'),
-    targets: (p) => (first(p, 'prob') && first(p, 'osc') ? [port(first(p, 'prob')!.id, 'out', 'note'), port(first(p, 'osc')!.id, 'in', 'note')] : ['.palette [data-type="prob"]']),
+    targets: (p) => (first(p, 'prob') && first(p, 'osc') ? [port(first(p, 'prob')!.id, 'out', 'note'), port(first(p, 'osc')!.id, 'in', 'note')] : ['.palette [data-type="prob"]', '.palette-toggle']),
     help(p) {
       const seq = first(p, 'prob');
       const osc = first(p, 'osc')!;
@@ -51,14 +51,14 @@ export class Tour {
   readonly el = h('aside', { class: 'tour', hidden: true, 'aria-live': 'polite' });
   private step = -1;
 
-  constructor(private store: Store, private board: Board, private play: () => void, private openPresets: () => void, private onFinish: () => void) {
+  constructor(private store: Store, private board: Board, private play: () => void, private openPresets: () => void, private onFinish: () => void, private replace: (p: Project) => void) {
     store.subscribe(() => this.check());
   }
   get active(): boolean {
     return this.step >= 0;
   }
   start(): void {
-    this.store.load({ ...emptyProject(), name: '我的第一座花园' });
+    this.replace({ ...emptyProject(), name: '我的第一座花园' });
     this.step = 0;
     this.show();
     this.board.fit();

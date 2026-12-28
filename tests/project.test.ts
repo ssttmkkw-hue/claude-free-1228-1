@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { growGarden } from '../src/core/grow';
+import { silenceReason } from '../src/core/diagnose';
 import { exportMidi, performBars, varLen } from '../src/core/midi';
 import { MODULES, moduleSize } from '../src/core/modules';
 import { Performer } from '../src/core/performer';
-import { addMod, applyScene, autoLayout, connect, connectError, duplicateMods, emptyProject, enterScene, findMod, parseProject, removeMods, sceneAtBar, serializeProject, setParam, toggleMute, type Project } from '../src/core/project';
+import { addMod, applyScene, autoLayout, connect, connectError, copyMods, duplicateMods, emptyProject, enterScene, findMod, parseProject, pasteMods, removeMods, sceneAtBar, serializeProject, setParam, toggleMute, type Project } from '../src/core/project';
 import { PRESETS } from '../src/core/presets';
 import { getScale, inScale } from '../src/core/theory';
 import { encodeWav } from '../src/core/wav';
@@ -53,6 +54,12 @@ describe('场景', () => {
     expect(findMod(enterScene(p, 0), 'osc1')!.params.level).toBe(10);
     expect(findMod(applyScene(enterScene(p, 0), 1), 'osc1')!.params.level).toBe(90);
   });
+  it('后来添加的模块在每个场景里都有记录，轮换结果不依赖先后', () => {
+    let p = enterScene(enterScene(emptyProject(), 0), 1);
+    p = setParam(add(p, 'osc', { level: 50 }), 'osc1', 'level', 90);
+    expect(findMod(applyScene(p, 0), 'osc1')!.params.level).toBe(50);
+    expect(findMod(applyScene(applyScene(p, 0), 1), 'osc1')!.params.level).toBe(90);
+  });
   it('按小节轮换', () => {
     const p = PRESETS.find((x) => x.id === 'techno')!.make();
     expect([0, 3, 4, 11, 12, 16, 23, 24].map((b) => sceneAtBar(p, b))).toEqual([0, 0, 1, 1, 2, 3, 3, 0]);
@@ -84,6 +91,98 @@ describe('存档', () => {
     expect((p.mods[1].params.prob as number[]).slice(0, 4)).toEqual([1, 0, 100, 0]);
     expect(p.cables).toEqual([]);
     expect(p.scene).toBeNull();
+  });
+  it('整数旋钮带小数时取整，不会算出空音符', () => {
+    const p = parseProject({ mods: [{ id: 'a', type: 'prob', params: { len: 2.5, oct: 0.4 } }], cables: [] });
+    expect(p.mods[0].params).toMatchObject({ len: 3, oct: 0 });
+    for (const e of performBars(p, 4)) expect(e.notes.every(Number.isInteger)).toBe(true);
+  });
+});
+
+describe('复制与粘贴', () => {
+  it('贴到另一座花园：保留名字、静音、旋钮和内部连线，不带主输出', () => {
+    let p = add(add(emptyProject(), 'prob'), 'osc', { level: 33 });
+    p = toggleMute(wire(wire(p, 'prob1', 'note', 'osc1', 'note'), 'osc1', 'out', 'out1', 'in'), 'osc1');
+    const clip = copyMods(p, p.mods.map((m) => m.id));
+    expect(clip.mods).toHaveLength(2);
+    expect(clip.cables).toHaveLength(1);
+    const { project, ids } = pasteMods(add(emptyProject(), 'osc'), clip, 10, 20);
+    expect(ids).toEqual(['prob1', 'osc2']);
+    expect(findMod(project, 'osc2')).toMatchObject({ x: 10, y: 20, muted: true, params: { level: 33 } });
+    expect(project.cables).toHaveLength(1);
+    expect(project.mods.filter((m) => m.type === 'out')).toHaveLength(1);
+  });
+});
+
+describe('无声诊断', () => {
+  it('预设与随机花园都不误报', () => {
+    for (const x of PRESETS) expect(silenceReason(x.make())).toBeNull();
+    for (let i = 0; i < 100; i++) expect(silenceReason(growGarden(`诊-${i}`))).toBeNull();
+  });
+  it('逐步指出缺了什么', () => {
+    let p = add(add(add(add(emptyProject(), 'pluck'), 'reverb'), 'keys'), 'prob');
+    expect(silenceReason(p)).toMatch('接到主输出');
+    p = wire(p, 'reverb1', 'out', 'out1', 'in');
+    expect(silenceReason(p)).toMatch('没有声源');
+    p = wire(p, 'pluck1', 'out', 'reverb1', 'in');
+    expect(silenceReason(p)).toMatch('等音符');
+    p = wire(p, 'keys1', 'note', 'pluck1', 'note');
+    expect(silenceReason(p)).toMatch('等你来弹');
+    p = wire(p, 'prob1', 'note', 'pluck1', 'note');
+    expect(silenceReason(p)).toBeNull();
+    expect(silenceReason(toggleMute(p, 'reverb1'))).toMatch('静音');
+    expect(silenceReason(setParam(p, 'out1', 'level', 0))).toMatch('音量是 0');
+  });
+  it('没接音符的振荡器会长鸣，不算无声', () => {
+    expect(silenceReason(wire(add(emptyProject(), 'osc'), 'osc1', 'out', 'out1', 'in'))).toBeNull();
+  });
+});
+
+/** 读出一个 MIDI 文件里的全部音符开关 */
+function midiNotes(d: Uint8Array) {
+  const out: { at: number; on: boolean; ch: number; key: number }[] = [];
+  let i = 14;
+  while (i < d.length) {
+    const end = i + 8 + ((d[i + 4] << 24) | (d[i + 5] << 16) | (d[i + 6] << 8) | d[i + 7]);
+    i += 8;
+    let at = 0;
+    const vlq = () => { let v = 0, b; do { b = d[i++]; v = (v << 7) | (b & 127); } while (b & 128); return v; };
+    while (i < end) {
+      at += vlq();
+      const s = d[i++];
+      if (s === 0xff) { i++; const n = vlq(); i += n; continue; }
+      out.push({ at, on: s >> 4 === 9, ch: s & 15, key: d[i] });
+      i += 2;
+    }
+  }
+  return out;
+}
+
+describe('MIDI 与听感一致', () => {
+  const seq = (sinks: [string, object][], params = {}) => {
+    let p = add(emptyProject(), 'prob', { prob: new Array(16).fill(100), deg: new Array(16).fill(0), drift: 0, ...params });
+    for (const [type, q] of sinks) { p = add(p, type, q); p = wire(p, 'prob1', 'note', p.mods.at(-1)!.id, 'note'); }
+    return p;
+  };
+  const keys = (p: Project) => [...new Set(midiNotes(exportMidi(p, 1)).map((n) => `${n.ch}:${n.key}`))].sort();
+  it('计入声源的八度，静音的声源不写', () => {
+    expect(keys(seq([['osc', { oct: -2 }], ['pluck', { oct: 1 }]]))).toEqual(['0:36', '0:72']);
+    expect(keys(toggleMute(seq([['osc', { oct: -2 }], ['pluck', { oct: 1 }]]), 'osc1'))).toEqual(['0:72']);
+    expect(keys(seq([['drum', { kind: 1 }]]))).toEqual(['9:38']);
+  });
+  it('每个声部只写自己唱的音', () => {
+    let p = add(add(emptyProject(), 'chord', { voices: 3, open: 0, oct: 0 }), 'osc', { voice: 2 });
+    p = wire(p, 'chord1', 'note', 'osc1', 'note');
+    expect(midiNotes(exportMidi(p, 1)).filter((n) => n.on)).toHaveLength(1);
+  });
+  it('同音重叠时先松后按', () => {
+    const held = new Set<number>();
+    const ev = midiNotes(exportMidi(seq([['pluck', {}]], { gate: 4 }), 1));
+    expect(ev.filter((n) => n.on)).toHaveLength(16);
+    for (const n of ev) {
+      expect(held.has(n.key)).toBe(!n.on);
+      if (n.on) held.add(n.key); else held.delete(n.key);
+    }
   });
 });
 

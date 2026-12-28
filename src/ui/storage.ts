@@ -3,6 +3,8 @@ import { parseProject, serializeProject, type Project } from '../core/project';
 
 const AUTO = 'shengwen.auto';
 const SLOTS = 'shengwen.slots';
+const REPLACED = 'shengwen.replaced';
+const KEEP_REPLACED = 3;
 
 function read(key: string): unknown {
   try {
@@ -35,10 +37,11 @@ export interface Slot {
   savedAt: number;
   project: unknown;
 }
-export function listSlots(): Slot[] {
-  const raw = read(SLOTS);
+const readSlots = (key: string): Slot[] => {
+  const raw = read(key);
   return Array.isArray(raw) ? raw.filter((x): x is Slot => typeof x?.name === 'string' && typeof x?.savedAt === 'number') : [];
-}
+};
+export const listSlots = () => readSlots(SLOTS);
 /** 同名存档会被覆盖 */
 export function saveSlot(p: Project): boolean {
   const rest = listSlots().filter((x) => x.name !== p.name);
@@ -47,6 +50,11 @@ export function saveSlot(p: Project): boolean {
 export function deleteSlot(name: string): void {
   write(SLOTS, JSON.stringify(listSlots().filter((x) => x.name !== name)));
 }
+
+/** 改过却没存档就被换下的作品，留最近几份，免得误点预设或打开分享链接后找不回来 */
+export const listReplaced = () => readSlots(REPLACED);
+export const keepReplaced = (p: Project) =>
+  write(REPLACED, JSON.stringify([{ name: p.name, savedAt: Date.now(), project: p }, ...listReplaced()].slice(0, KEEP_REPLACED)));
 
 export function readFlag(key: string): string | null {
   try {

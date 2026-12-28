@@ -1,5 +1,5 @@
 /**
- * 自制的 AudioWorklet 处理器：比特破碎与颗粒云。
+ * 自制的 AudioWorklet 处理器：比特破碎、颗粒云与录音。
  * 以字符串形式内嵌、经 data URL 加载，这样单文件网页用 file:// 打开也能用。
  */
 const SOURCE = /* js */ `
@@ -88,6 +88,31 @@ class Grain extends AudioWorkletProcessor {
   }
 }
 registerProcessor('grain', Grain);
+
+// 录音：把经过的声音攒成 16 位交错采样，一小批一小批寄回主线程
+class Recorder extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.reset();
+    this.on = true;
+    this.port.onmessage = () => { this.send(); this.on = false; this.port.postMessage(null); };
+  }
+  reset() { this.pcm = new Int16Array(4096); this.n = 0; }
+  send() {
+    const part = this.pcm.slice(0, this.n);
+    if (part.length) this.port.postMessage(part, [part.buffer]);
+    this.reset();
+  }
+  process(inputs) {
+    const [L, R] = inputs[0];
+    for (let i = 0; i < 128; i++) {
+      for (const ch of [L, R || L]) this.pcm[this.n++] = ch ? Math.round(Math.max(-1, Math.min(1, ch[i])) * 32767) : 0;
+    }
+    if (this.n === this.pcm.length) this.send();
+    return this.on;
+  }
+}
+registerProcessor('recorder', Recorder);
 `;
 
 /** 装载处理器。环境不支持时返回 false，相关模块会退回到原生节点实现。 */

@@ -3,6 +3,7 @@ import { Clock, TICKS_PER_BAR } from '../core/clock';
 import { Performer, type Emission } from '../core/performer';
 import { applyScene, sceneAtBar, type Project } from '../core/project';
 import { createMaster, Rack } from './rack';
+import { Recording } from './recording';
 import { loadWorklets } from './worklet';
 
 export interface PlayedNote extends Emission {
@@ -54,11 +55,19 @@ export class Engine {
   analyser: AnalyserNode | null = null;
   playing = false;
   muted = false;
-  /** 播放状态改变时通知界面 */
+  private recording: Recording | null = null;
+  /** 播放、静音或录音状态改变时通知界面 */
   onState: () => void = () => {};
+  /** 录音结束，交出 WAV 文件 */
+  onRecorded: (wav: Blob, seconds: number, full: boolean) => void = () => {};
 
   constructor(private project: Project) {
-    document.addEventListener('visibilitychange', () => this.playing && this.pump());
+    document.addEventListener('visibilitychange', () => {
+      if (!this.playing) return;
+      // 手机来电或锁屏会打断声音，回到页面时接着放
+      if (!document.hidden && this.ctx?.state !== 'running') void this.ctx?.resume().catch(() => {});
+      this.pump();
+    });
   }
 
   get time(): number {
@@ -129,7 +138,9 @@ export class Engine {
     this.master.gain.cancelScheduledValues(0);
     this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
     const rack = this.rack;
-    setTimeout(() => {
+    setTimeout(async () => {
+      // 等尾音淡出再收录音，文件结尾才不会咔嗒一声
+      await this.finishRecording();
       if (this.rack !== rack || this.playing || this.starting) return;
       rack?.dispose();
       this.rack = null;
@@ -138,6 +149,30 @@ export class Engine {
     this.queue = [];
     this.sceneQueue = [];
     this.onState();
+  }
+
+  get isRecording(): boolean {
+    return !!this.recording;
+  }
+  /** 已录的秒数 */
+  get recorded(): number {
+    return this.recording?.seconds ?? 0;
+  }
+  /** 从此刻开始录下主输出（不受一键静音影响）；还没播放就从头播放。环境不支持时返回 false。 */
+  async record(): Promise<boolean> {
+    await this.start();
+    if (!this.worklets || !this.ctx) return false;
+    this.recording ??= new Recording(this.ctx, this.masterOut, () => void this.finishRecording(true));
+    this.onState();
+    return true;
+  }
+  async finishRecording(full = false): Promise<void> {
+    const rec = this.recording;
+    if (!rec) return;
+    this.recording = null;
+    this.onState();
+    const wav = await rec.finish();
+    this.onRecorded(wav, rec.seconds, full);
   }
 
   setMuted(muted: boolean): void {

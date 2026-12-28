@@ -27,6 +27,14 @@ export function formatValue(d: KnobDef, v: number): string {
   return `${sign}${n}${d.unit ?? ''}`;
 }
 
+/** 读手输的数值，认得显示出来的写法，如 1.2k、300ms */
+export function readValue(d: KnobDef, text: string): number {
+  const v = parseFloat(text);
+  if (d.unit === 'Hz' && /\dk/i.test(text.replace(/\s/g, ''))) return v * 1000;
+  if (d.unit === 's' && /ms/i.test(text)) return v / 1000;
+  return v;
+}
+
 export interface Knob {
   el: HTMLElement;
   set(v: number): void;
@@ -123,7 +131,7 @@ export function createKnob(d: KnobDef, onInput: (v: number) => void, onEnd: () =
     const close = (keep: boolean) => {
       if (done) return;
       done = true;
-      const v = parseFloat(input.value);
+      const v = readValue(d, input.value);
       input.replaceWith(label);
       if (keep && Number.isFinite(v)) change(clamp(v, d.min, d.max));
       onEnd();

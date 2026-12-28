@@ -65,7 +65,9 @@ export function addMod(p: Project, type: string, x: number, y: number, params: P
   if (type === 'out' && p.mods.some((m) => m.type === 'out')) return null;
   const id = freeId(p.mods.map((m) => m.id), type);
   const mod: Mod = { id, type, x: Math.round(x), y: Math.round(y), params: { ...defaultParams(type), ...params } };
-  return { project: { ...p, mods: [...p.mods, mod] }, id };
+  // 已有的场景也记下新模块：否则轮换到别的场景时，它的旋钮会停在上次改动的位置，每次播放都不一样
+  const scenes = p.scenes.map((s) => s && { ...s, params: { ...s.params, [id]: mod.params } });
+  return { project: { ...p, mods: [...p.mods, mod], scenes }, id };
 }
 
 /** 删除模块及其连线。主输出不可删除。 */
@@ -120,23 +122,33 @@ export function toggleMute(p: Project, id: string): Project {
 }
 export const modName = (m: Mod) => m.label ?? mustDef(m.type).name;
 
-export function duplicateMods(p: Project, ids: readonly string[]): { project: Project; ids: string[] } {
+/** 一组模块和它们之间的连线，可以贴到任何工程里 */
+export type Clip = Pick<Project, 'mods' | 'cables'>;
+
+/** 摘下所选模块及其内部连线。主输出只能有一个，不参与复制。 */
+export function copyMods(p: Project, ids: Iterable<string>): Clip {
+  const mods = [...ids].flatMap((id) => findMod(p, id) ?? []).filter((m) => m.type !== 'out');
+  const has = new Set(mods.map((m) => m.id));
+  return { mods, cables: p.cables.filter((c) => has.has(c.from) && has.has(c.to)) };
+}
+
+/** 贴上一组模块，整体平移 (dx, dy)，编号自动避让。 */
+export function pasteMods(p: Project, clip: Clip, dx: number, dy: number): { project: Project; ids: string[] } {
   let project = p;
   const map = new Map<string, string>();
-  for (const id of ids) {
-    const m = findMod(p, id);
-    if (!m) continue;
-    const added = addMod(project, m.type, m.x + 36, m.y + 36, { ...m.params });
+  for (const m of clip.mods) {
+    const added = addMod(project, m.type, m.x + dx, m.y + dy, { ...m.params });
     if (!added) continue;
     project = m.label ? renameMod(added.project, added.id, m.label) : added.project;
-    map.set(id, added.id);
+    if (m.muted) project = toggleMute(project, added.id);
+    map.set(m.id, added.id);
   }
-  // 复制选区内部的连线
-  for (const c of p.cables) {
+  for (const c of clip.cables) {
     if (map.has(c.from) && map.has(c.to)) project = connect(project, map.get(c.from)!, c.fromPort, map.get(c.to)!, c.toPort).project;
   }
   return { project, ids: [...map.values()] };
 }
+export const duplicateMods = (p: Project, ids: readonly string[]) => pasteMods(p, copyMods(p, ids), 36, 36);
 
 export function findPort(type: string, side: 'in' | 'out', id: string): PortDef | undefined {
   const def = moduleDef(type);
@@ -341,7 +353,7 @@ export function parseProject(raw: unknown): Project {
       const s = src[i];
       if (!isObj(s) || !isObj(s.params)) return null;
       const all = s.params;
-      const params = Object.fromEntries(p.mods.filter((m) => isObj(all[m.id])).map((m) => [m.id, cleanAll(m.type, all[m.id])]));
+      const params = Object.fromEntries(p.mods.map((m) => [m.id, isObj(all[m.id]) ? cleanAll(m.type, all[m.id]) : m.params]));
       return { bars: Math.round(numIn(s.bars, 1, 64, 8)), params };
     });
     const cur = raw.scene;

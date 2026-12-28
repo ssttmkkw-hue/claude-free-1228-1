@@ -1,7 +1,7 @@
 /** 画布：模块卡片、藤蔓连线，以及平移、缩放、选择、接线等全部手势。 */
 import type { Engine, PlayedNote } from '../audio/engine';
 import { GEO, knobCols, MODULES, moduleSize, mustDef, portOffset, selectCols, type ModuleDef, type ParamValue, type Signal } from '../core/modules';
-import { addMod, compatible, connect, connectError, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Mod, type Project } from '../core/project';
+import { addMod, compatible, connect, connectError, copyMods, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, parseProject, pasteMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Mod, type Project } from '../core/project';
 import { clamp, flower, h, icon, s, toast } from './dom';
 import { createKnob, type Knob } from './knob';
 import type { Store } from './store';
@@ -134,12 +134,13 @@ export class Board {
   private render(p: Project): void {
     if (p === this.lastProject) return;
     this.lastProject = p;
+    let stale = false;
     const ids = new Set(p.mods.map((m) => m.id));
     for (const [id, v] of this.nodes) {
       if (ids.has(id) && findMod(p, id)!.type === v.mod.type) continue;
       v.el.remove();
       this.nodes.delete(id);
-      this.selected.delete(id);
+      if (this.selected.delete(id)) stale = true;
     }
     for (const m of p.mods) {
       let v = this.nodes.get(m.id);
@@ -148,7 +149,10 @@ export class Board {
         this.nodes.set(m.id, v);
         this.world.insertBefore(v.el, this.world.lastElementChild);
         this.updateNode(v, m);
-      } else if (v.mod !== m) this.updateNode(v, m);
+      } else if (v.mod !== m) {
+        if (v.mod.label !== m.label && this.selected.has(m.id)) stale = true;
+        this.updateNode(v, m);
+      }
     }
     const cids = new Set(p.cables.map((c) => c.id));
     for (const [id, v] of this.cables) {
@@ -171,6 +175,10 @@ export class Board {
     for (const el of this.world.querySelectorAll<HTMLElement>('.port')) {
       el.classList.toggle('wired', wired.has(`${el.dataset.mod}|${el.dataset.side}|${el.dataset.port}`));
     }
+    // 正在接线的模块没了，线头也该收回
+    if (this.linking && !ids.has(this.linking.from.mod)) this.endLink();
+    // 选中的模块被删或改名：操作栏和示波器跟着更新
+    if (stale) this.hooks.selection(this.selection);
   }
 
   private set(id: string, key: string, value: ParamValue, gesture = key): void {
@@ -387,6 +395,36 @@ export class Board {
     this.store.edit(project);
     this.setSelection(ids);
   }
+  /** 所选模块的文字形式，可贴到另一个标签页，也可以发给别人 */
+  copyText(): string | null {
+    const clip = copyMods(this.store.project, this.selected);
+    return clip.mods.length ? JSON.stringify(clip) : null;
+  }
+  private pasted = 0;
+  /** 把 copyText 的结果种到视野中央；不是声纹花园的内容就返回 false */
+  pasteText(text: string): boolean {
+    let clip;
+    try {
+      const p = parseProject(JSON.parse(text));
+      clip = copyMods(p, p.mods.map((m) => m.id));
+    } catch {
+      return false;
+    }
+    if (!clip.mods.length) return false;
+    const box = clip.mods.map((m) => ({ x: m.x, y: m.y, ...moduleSize(m.type) }));
+    const mid = (lo: number[], hi: number[]) => (Math.min(...lo) + Math.max(...hi)) / 2;
+    const v = this.visible();
+    // 连贴几次时错开一点，免得完全叠住
+    const nudge = (this.pasted++ % 6) * 28;
+    const dx = (v.x0 + v.x1) / 2 - mid(box.map((b) => b.x), box.map((b) => b.x + b.w)) + nudge;
+    const dy = (v.y0 + v.y1) / 2 - mid(box.map((b) => b.y), box.map((b) => b.y + b.h)) + nudge;
+    const { project, ids } = pasteMods(this.store.project, clip, dx, dy);
+    if (ids.length < clip.mods.length) toast('模块太多了，没能全部贴上');
+    if (!ids.length) return true;
+    this.store.edit(project);
+    this.setSelection(ids);
+    return true;
+  }
   cancel(): void {
     this.closeMenu();
     if (this.linking) this.endLink();
@@ -486,16 +524,20 @@ export class Board {
     const from = this.linking!.from;
     const side = from.side === 'out' ? 'in' : 'out';
     let best: PortRef | null = null;
-    let dist = Math.max(22, 26 / this.view.k);
+    let near: PortRef | null = null;
+    const reach = Math.max(22, 26 / this.view.k);
+    let dist = reach, nearDist = reach;
     for (const m of this.store.project.mods) {
       for (const pt of side === 'in' ? mustDef(m.type).inputs : mustDef(m.type).outputs) {
         const ref: PortRef = { mod: m.id, port: pt.id, side };
         const pos = this.portPosition(ref)!;
         const d = Math.hypot(pos.x - w.x, pos.y - w.y);
-        if (d < dist) { dist = d; best = ref; }
+        // 缩小后几个圆点挤在一起：优先认接得上的那个
+        if (d < dist && this.linkError(from, ref) === null) { dist = d; best = ref; }
+        if (d < nearDist) { nearDist = d; near = ref; }
       }
     }
-    if (best) return best;
+    if (best || near) return best ?? near;
     for (const m of [...this.store.project.mods].reverse()) {
       const size = moduleSize(m.type);
       if (m.id === from.mod || w.x < m.x || w.y < m.y || w.x > m.x + size.w || w.y > m.y + size.h) continue;
@@ -531,9 +573,15 @@ export class Board {
     const existing = ref.side === 'in' ? this.store.project.cables.findLast((c) => c.to === ref.mod && c.toPort === ref.port) : undefined;
     const x0 = e.clientX, y0 = e.clientY;
     let moved = false;
+    /** 中途取消时，把拔起的线插回去 */
+    const putBack = () => {
+      if (moved && existing) this.store.edit(connect(this.store.project, existing.from, existing.fromPort, existing.to, existing.toPort).project, 'relink');
+      this.store.seal();
+    };
     this.beginLink(from, false);
     const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
+      // 拖到一半按了 Esc
+      if (ev.pointerId !== e.pointerId || !this.linking) return;
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
       if (!moved) {
         moved = true;
@@ -550,8 +598,11 @@ export class Board {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
-      if (!this.linking) return;
-      if (ev.type === 'pointercancel') return this.endLink();
+      if (!this.linking) return putBack();
+      if (ev.type === 'pointercancel') {
+        this.endLink();
+        return putBack();
+      }
       if (!moved) {
         // 单击端口：进入“点一下、再点一下”的接线方式
         this.beginLink(from, true);

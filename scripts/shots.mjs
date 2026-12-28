@@ -1,7 +1,7 @@
 /** 只截图，不断言：node scripts/shots.mjs [预设id…] */
-import { chromium } from 'playwright-core';
+import { launch } from './browser.mjs';
 import { pathToFileURL } from 'node:url';
-const b = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const b = await launch();
 const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
 await p.goto(pathToFileURL('dist/index.html').href);
 await p.keyboard.press('Escape');

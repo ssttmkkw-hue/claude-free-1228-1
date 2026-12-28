@@ -1,17 +1,14 @@
 /**
  * 浏览器检查：用真正的 Chrome 以 file:// 打开成品，走一遍主要流程。
  * 用法：npm run build && npm run check
- * 可用环境变量 CHROME 指定浏览器路径；截图存到 .shots/。
+ * 默认用本机的 Chrome 或 Edge，也可用环境变量 CHROME 指定浏览器路径；截图存到 .shots/。
  */
-import { chromium } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { launch } from './browser.mjs';
 import { pathToFileURL } from 'node:url';
 
 mkdirSync('.shots', { recursive: true });
-const browser = await chromium.launch({
-  executablePath: process.env.CHROME ?? '/usr/bin/google-chrome',
-  args: ['--no-sandbox', '--autoplay-policy=user-gesture-required'],
-});
+const browser = await launch(['--autoplay-policy=user-gesture-required']);
 const url = pathToFileURL('dist/index.html').href;
 let failed = 0;
 const ok = (name, pass, info = '') => {
@@ -251,11 +248,20 @@ await shot('05-garden');
 await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 if (await page.locator('.garden').isVisible()) await page.locator('.garden-close').click();
+await page.getByRole('button', { name: '全屏花园' }).click();
+await page.waitForTimeout(200);
+await page.keyboard.press(' ');
+ok('花园里空格是停止，不会退出', (await page.locator('.garden').isVisible()) && !(await page.evaluate(() => window.__garden.engine.playing)));
+await page.keyboard.press(' ');
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+if (await page.locator('.garden').isVisible()) await page.locator('.garden-close').click();
 
 // ── 工程：保存、导出、分享 ──
 await page.getByRole('button', { name: '工程', exact: true }).click();
 await page.getByRole('button', { name: '保存', exact: true }).click();
-ok('存档出现在列表', (await page.locator('.slots li b').count()) === 1);
+ok('存档出现在列表', (await page.locator('section > .slots li b').count()) === 1);
+ok('同名保存前提示覆盖', await page.getByRole('button', { name: '覆盖同名存档' }).isVisible());
 await page.waitForTimeout(200);
 await shot('06-files');
 for (const [name, ext, min] of [['导出 MIDI', '.mid', 1000], ['导出工程', '.json', 1000], ['导出 WAV', '.wav', 1e6]]) {
@@ -287,7 +293,75 @@ await phone.waitForTimeout(1500);
 await phone.screenshot({ path: '.shots/12-phone-preset.png' });
 ok('手机页面不横向溢出', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
+await page.locator('section > .slots button.sure, section > .slots li button').last().click();
+ok('删除存档要点两下', (await page.locator('section > .slots li b').count()) === 1);
+await page.getByRole('button', { name: '确认删除' }).click();
+ok('确认后删除存档', (await page.locator('section > .slots li b').count()) === 0);
+
 await page.keyboard.press('Escape');
+
+// ── 换工程的安全网：撤销、备份、同一标签页打开分享链接 ──
+const name = () => page.evaluate(() => window.__garden.store.project.name);
+await page.evaluate(() => { const { store } = window.__garden; store.edit({ ...store.project, name: '我改过的' }); });
+await page.evaluate((hash) => { location.hash = hash; }, link.slice(link.indexOf('#')));
+await page.waitForTimeout(400);
+ok('同一标签页贴入分享链接能打开', (await name()) !== '我改过的' && !(await page.evaluate(() => location.hash)), await name());
+await page.getByRole('button', { name: '工程', exact: true }).click();
+await page.locator('.replaced summary').click();
+ok('被换下的作品留有备份', (await page.locator('.replaced li b').first().textContent()) === '我改过的');
+await shot('13-replaced');
+await page.keyboard.press('Escape');
+await page.evaluate(() => window.__garden.engine.start());
+await page.waitForTimeout(1500);
+const rack = () => page.evaluate(() => { const e = window.__garden.engine; const same = e.rack === window.__rack; window.__rack = e.rack; return same; });
+await rack();
+await page.keyboard.press('Control+z');
+await page.waitForTimeout(500);
+ok('撤销换工程会从头重放', (await name()) === '我改过的' && !(await rack()));
+
+// ── 复制粘贴、接线中途取消 ──
+await page.evaluate(() => { const g = window.__garden; g.store.load({ ...g.store.project, mods: g.store.project.mods.filter((m) => m.type === 'out'), cables: [], scenes: [null, null, null, null], scene: null, arrange: false }); g.board.fit(); g.board.add('osc'); g.board.add('keys'); });
+await page.locator('.toast').waitFor();
+await drag(await center(dot('keys1', 'out', 'note')), await center(dot('osc1', 'in', 'note')));
+await page.keyboard.press('Control+a');
+await page.keyboard.press('Control+c');
+await page.keyboard.press('Control+v');
+ok('复制粘贴带内部连线', (await count()) === '5,2', await count());
+await page.keyboard.press('Delete');
+ok('删光所选后操作栏收起', !(await page.locator('.sel-bar').isVisible()) && (await count()) === '3,1', await count());
+await page.locator('.node[data-id="osc1"] header').click();
+await page.locator('.node[data-id="osc1"] .node-del').click();
+ok('点叉删除后示波器回到主输出', !(await page.locator('.sel-bar').isVisible()) && (await page.locator('.dock-info b').textContent()) === '主输出');
+await page.keyboard.press('Control+z');
+const plug = await center(dot('osc1', 'in', 'note'));
+await page.mouse.move(plug.x, plug.y);
+await page.mouse.down();
+await page.mouse.move(plug.x - 40, plug.y + 60, { steps: 4 });
+await page.keyboard.press('Escape');
+await page.mouse.move(plug.x - 60, plug.y + 80, { steps: 3 });
+await page.mouse.up();
+ok('拔线时按 Esc，线会插回去', (await count()) === '3,1', await count());
+
+// ── 无声提示与现场录音 ──
+await page.evaluate(() => window.__garden.engine.stop());
+await page.waitForTimeout(500);
+await page.keyboard.press('Escape');
+await page.keyboard.press(' ');
+ok('没接主输出时说明原因', (await page.locator('.toast').textContent()).includes('主输出'));
+await page.evaluate(() => { const g = window.__garden; g.engine.stop(); g.store.load(g.presets.find((p) => p.id === 'techno').make()); g.board.fit(); });
+await page.waitForTimeout(500);
+await page.keyboard.press('r');
+await page.waitForFunction(() => window.__garden.engine.recorded > 2.5, null, { timeout: 15000 });
+await shot('14-recording');
+const [tape] = await Promise.all([page.waitForEvent('download'), page.keyboard.press(' ')]);
+const wav = readFileSync(await tape.path());
+let loud = 0, end = 0, crest = 0;
+for (let i = 44; i + 1 < wav.length; i += 2) { const v = Math.abs(wav.readInt16LE(i)) / 32767; crest = Math.max(crest, v); if (v > 0.02) loud++; if (i > wav.length - 400) end = Math.max(end, v); }
+const seconds = (wav.length - 44) / 4 / wav.readUInt32LE(24);
+ok('现场录音存成 WAV', wav.toString('latin1', 0, 4) === 'RIFF' && wav.readUInt32LE(40) === wav.length - 44 && seconds > 2.5 && seconds < 8 && crest > 0.15 && crest <= 0.951 && loud > 10000, `${seconds.toFixed(2)} 秒 峰值 ${crest.toFixed(2)}`);
+ok('录音结尾已淡出', end < 0.02, end.toFixed(4));
+ok('停止后录音按钮复位', (await page.locator('.rec').getAttribute('aria-pressed')) === 'false');
+
 await page.getByRole('button', { name: '帮助' }).click();
 await page.waitForTimeout(150);
 await shot('09-help');
