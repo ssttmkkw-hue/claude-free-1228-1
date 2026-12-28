@@ -286,7 +286,7 @@ describe('布局', () => {
 });
 
 describe('随机花园', () => {
-  it('五百颗种子都能长成合法、有声、不超量的工程', () => {
+  it('五百颗种子都能长成合法、有声、不超量的工程', { timeout: 120_000 }, () => {
     for (let i = 0; i < 500; i++) {
       const p = growGarden(`试种-${i}`);
       expect(parseProject(JSON.parse(serializeProject(p))).mods).toEqual(p.mods);

@@ -6,12 +6,14 @@ import type { Project } from '../core/project';
 import { createMaster, Rack } from './rack';
 import { loadWorklets } from './worklet';
 
-export async function renderProject(project: Project, bars: number, tail = 4, onProgress: (k: number) => void = () => {}, sampleRate = 44100): Promise<AudioBuffer> {
+export async function renderProject(project: Project, bars: number, tail = 4, onProgress: (k: number) => void = () => {}, { sampleRate = 44100, limit = true } = {}): Promise<AudioBuffer> {
   const barSeconds = 240 / project.bpm;
   const length = bars * barSeconds + tail;
   const ctx = new OfflineAudioContext(2, Math.ceil(length * sampleRate), sampleRate);
   const worklets = await loadWorklets(ctx);
-  const { input } = createMaster(ctx, ctx.destination);
+  // 分轨不过限幅器：各轨才能原样相加
+  const input = limit ? createMaster(ctx, ctx.destination).input : ctx.createGain();
+  if (!limit) input.connect(ctx.destination);
   const conductor = new Conductor(project);
   const first = conductor.advance(0)!;
   const rack = new Rack(ctx, input, project.seed, worklets);

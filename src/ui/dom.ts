@@ -1,4 +1,6 @@
 /** 极简 DOM 工具：不引入框架，够用就好。 */
+import { safeName } from '../core/stems';
+
 type Child = Node | string | null | undefined | false;
 type Props = Record<string, unknown>;
 
@@ -67,7 +69,7 @@ export function toast(text: string): void {
 
 export function download(name: string, data: BlobPart, type: string): void {
   const url = URL.createObjectURL(new Blob([data], { type }));
-  h('a', { href: url, download: name.replace(/[\\/:*?"<>|]/g, '_') }).click();
+  h('a', { href: url, download: safeName(name) }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 

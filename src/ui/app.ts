@@ -1,12 +1,14 @@
 /** 应用外壳：顶栏、模块库、对话框、快捷键，把各部分接到一起。 */
 import { Engine } from '../audio/engine';
 import { renderProject } from '../audio/offline';
+import { renderStems, stemsTooBig } from '../audio/stems';
 import { exportMidi } from '../core/midi';
 import { MODULES, moduleDef, mustDef } from '../core/modules';
 import { fromUnit } from './knob';
 import { silenceReason } from '../core/diagnose';
 import { PRESETS } from '../core/presets';
 import { arrangementBars, autoLayout, applyScene, clearScene, emptyProject, enterScene, findMod, LIMITS, modName, parseProject, SCENE_NAMES, sceneStart, serializeProject, setParam, setSceneBars, setSceneFade, type Project } from '../core/project';
+import { splitStems } from '../core/stems';
 import { PPQ } from '../core/clock';
 import { growGarden } from '../core/grow';
 import { randomSeedName } from '../core/rng';
@@ -263,6 +265,8 @@ export async function startApp(root: HTMLElement): Promise<void> {
       const empty = !store.project.scenes[i];
       store.edit(enterScene(store.project, i));
       if (empty) toast(`场景 ${n} 从当前声音复制而来，接下来的改动只影响它`);
+      // 轮换时光换旋钮，到下个小节就会被拽回去；所以连播放位置一起跳到那个场景
+      if (engine.playing && store.project.arrange) void play(sceneStart(store.project, i));
     }, { cls: 'scene' });
     return b;
   });
@@ -404,8 +408,11 @@ export async function startApp(root: HTMLElement): Promise<void> {
     put(nameInput, p.name);
     undoBtn.disabled = !store.canUndo;
     redoBtn.disabled = !store.canRedo;
+    // 平时只露四个，用到后面的再逐个长出来
+    const shown = Math.max(4, p.scenes.findLastIndex(Boolean) + 2);
     sceneBtns.forEach((b, i) => {
       const sc = p.scenes[i];
+      b.hidden = i >= shown;
       b.classList.toggle('filled', !!sc);
       b.setAttribute('aria-pressed', String(p.scene === i));
       b.title = !sc ? `点亮场景 ${SCENE_NAMES[i]}` : p.scene === i ? `正在编辑场景 ${SCENE_NAMES[i]}（${sc.bars} 小节），再点一次可设置` : `切换到场景 ${SCENE_NAMES[i]}`;
@@ -539,7 +546,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
     const bars = h('select', { 'aria-label': '导出长度' }, ...[...(total ? [total] : []), ...[8, 16, 32, 64].filter((n) => n !== total)].map((n, i) => h('option', { value: n, selected: total ? i === 0 : n === 16 }, `${total && i === 0 ? '完整一轮 · ' : ''}${n} 小节（${formatTime((n * 240) / store.project.bpm)}）`)));
     const progress = h('progress', { max: 1, value: 0, hidden: true });
     const wav = button('导出 WAV', async () => {
-      wav.disabled = true;
+      wav.disabled = stems.disabled = true;
       progress.hidden = false;
       const p = store.project;
       try {
@@ -550,10 +557,41 @@ export async function startApp(root: HTMLElement): Promise<void> {
         console.error(e);
         toast('渲染失败，可以试试更短的长度');
       } finally {
-        wav.disabled = false;
+        wav.disabled = stems.disabled = false;
         progress.hidden = true;
       }
     }, { cls: 'primary' });
+    let stopStems: (() => void) | null = null;
+    const stems = button('分轨导出', async () => {
+      if (stopStems) return stopStems();
+      const p = store.project;
+      const n = Number(bars.value);
+      if (!splitStems(p).length) return toast('还没有声源接到主输出，没有可分的轨');
+      if (stemsTooBig(p, n)) return toast('分轨太大了，浏览器装不下，请选短一些的长度');
+      let off = false;
+      stopStems = () => { off = true; stems.disabled = true; stems.textContent = '正在取消'; };
+      wav.disabled = true;
+      progress.value = 0;
+      progress.hidden = false;
+      stems.textContent = '取消分轨';
+      try {
+        const r = await renderStems(p, n, (k) => (progress.value = k), () => off);
+        if (!r) toast('已取消分轨导出');
+        else if (!r.count) toast('这段时间里没有声音，没有导出');
+        else {
+          download(`${p.name} 分轨.zip`, r.zip, 'application/zip');
+          toast(`已导出 ${r.count} 条分轨${r.silent ? `，另有 ${r.silent} 条全程无声已略去` : ''}`);
+        }
+      } catch (e) {
+        console.error(e);
+        toast('渲染失败，可以试试更短的长度');
+      } finally {
+        stopStems = null;
+        wav.disabled = stems.disabled = false;
+        stems.textContent = '分轨导出';
+        progress.hidden = true;
+      }
+    }, { title: '每个声源一条 WAV，打包成 zip，拿到编曲软件里分别混音' });
     const link = h('input', { readonly: true, hidden: true, 'aria-label': '分享链接' });
     const share = async () => {
       if (typeof CompressionStream === 'undefined') return toast('浏览器版本较旧，请改用导出工程文件');
@@ -566,10 +604,10 @@ export async function startApp(root: HTMLElement): Promise<void> {
     };
     const d = dialog('工程',
       h('section', {}, h('h3', {}, '存档'), h('div', { class: 'row' }, name, saveBtn, button('新建空白', () => { if (tour.active) tour.stop(); replace(emptyProject()); board.fit(); d.close(); })), list, old),
-      h('section', {}, h('h3', {}, '导出声音'), h('div', { class: 'row' }, bars, wav, button('导出 MIDI', () => {
+      h('section', {}, h('h3', {}, '导出声音'), h('div', { class: 'row' }, bars, wav, stems, button('导出 MIDI', () => {
         download(`${store.project.name}.mid`, exportMidi(store.project, Number(bars.value)) as Uint8Array<ArrayBuffer>, 'audio/midi');
         toast('MIDI 已导出，可拖进任何编曲软件');
-      })), progress, h('p', { class: 'note' }, '导出从第一拍开始，和按下播放听到的相同。')),
+      })), progress, h('p', { class: 'note' }, '导出从第一拍开始，和按下播放听到的相同。分轨让每个声源各成一条 WAV，带着自己的效果，不过总限幅器。')),
       h('section', {}, h('h3', {}, '工程文件与分享'), h('div', { class: 'row' },
         button('导出工程', () => download(`${store.project.name}.json`, serializeProject(store.project), 'application/json')), button('导入工程', () => file.click()), button('复制分享链接', () => void share())), link, file,
         h('div', { class: 'row backup' }, button('备份全部存档', () => {
@@ -721,7 +759,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
   if (shared) openShared(shared);
   else if (!saved && !readFlag('visited')) openWelcome();
   // 供自动化检查读取内部状态
-  (window as unknown as Record<string, unknown>).__garden = { store, engine, board, presets: PRESETS, renderProject, growGarden };
+  (window as unknown as Record<string, unknown>).__garden = { store, engine, board, presets: PRESETS, renderProject, splitStems, growGarden };
 }
 /** 跳转前要先把前面默默演奏一遍，太远会让人等 */
 const MAX_BAR = 999;

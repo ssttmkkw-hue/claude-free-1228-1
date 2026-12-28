@@ -40,18 +40,18 @@ export interface Project {
   readonly scenes: readonly (Scene | null)[];
   /** 正在编辑的场景；改动参数会同时写进它。null 表示没有使用场景 */
   readonly scene: number | null;
-  /** 是否按 A→B→C→D 自动轮换场景 */
+  /** 是否按 A→B→C…的顺序自动轮换场景 */
   readonly arrange: boolean;
 }
 
-export const SCENE_NAMES = ['A', 'B', 'C', 'D'] as const;
+export const SCENE_NAMES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
 export const LIMITS = { bpm: [30, 220], swing: [0, 0.6], mods: 80, cables: 240 } as const;
 
 export function emptyProject(): Project {
   return {
     version: 1, name: '未命名花园', bpm: 96, swing: 0, root: 0, scale: 'gong', seed: '晨兰-1228',
     mods: [{ id: 'out1', type: 'out', x: 640, y: 160, params: defaultParams('out') }],
-    cables: [], scenes: [null, null, null, null], scene: null, arrange: false,
+    cables: [], scenes: SCENE_NAMES.map(() => null), scene: null, arrange: false,
   };
 }
 
@@ -271,7 +271,8 @@ export function autoLayout(p: Project, aspect = 1.75): Project {
 // ── 场景 ──
 /** 换到某个场景：空场景会先复制当前参数，再从那里开始改。 */
 export function enterScene(p: Project, index: number): Project {
-  const from = syncScene(p);
+  // 场景位不够就补上空位
+  const from = syncScene({ ...p, scenes: SCENE_NAMES.map((_, i) => p.scenes[i] ?? null) });
   if (!from.scenes[index]) return syncScene({ ...from, scene: index });
   return applyScene(from, index);
 }
@@ -284,7 +285,9 @@ export function applyScene(p: Project, index: number): Project {
 }
 
 export function clearScene(p: Project, index: number): Project {
-  return { ...p, scenes: p.scenes.map((s, i) => (i === index ? null : s)), scene: p.scene === index ? null : p.scene };
+  const scenes = p.scenes.map((s, i) => (i === index ? null : s));
+  // 剩下不足两个就没有什么可轮换的了
+  return { ...p, scenes, scene: p.scene === index ? null : p.scene, arrange: p.arrange && scenes.filter(Boolean).length > 1 };
 }
 
 export function setSceneBars(p: Project, index: number, bars: number): Project {
@@ -344,7 +347,9 @@ export function parseProject(raw: unknown): Project {
   const seen = new Set<string>();
   const cleanAll = (type: string, src: unknown) =>
     Object.fromEntries(mustDef(type).params.map((d) => [d.id, cleanParam(d, isObj(src) ? src[d.id] : undefined)]));
-  for (const m of raw.mods.slice(0, LIMITS.mods)) {
+  for (const m of raw.mods) {
+    // 主输出不可缺少，最后一个位置留给它
+    if (mods.length >= LIMITS.mods - (isObj(m) && m.type !== 'out' && !mods.some((x) => x.type === 'out') ? 1 : 0)) continue;
     if (!isObj(m) || typeof m.id !== 'string' || !ID.test(m.id) || typeof m.type !== 'string' || !moduleDef(m.type) || seen.has(m.id)) continue;
     if (m.type === 'out' && mods.some((x) => x.type === 'out')) continue;
     seen.add(m.id);

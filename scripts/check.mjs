@@ -270,6 +270,33 @@ for (const [name, ext, min] of [['导出 MIDI', '.mid', 1000], ['导出工程', 
   const size = statSync(await d.path()).size;
   ok(name, d.suggestedFilename().endsWith(ext) && size > min, `${d.suggestedFilename()} ${size} 字节`);
 }
+{
+  await page.getByLabel('导出长度').selectOption('8');
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 300000 }), page.getByRole('button', { name: '分轨导出' }).click()]);
+  const zip = readFileSync(await d.path());
+  await d.saveAs('.shots/stems.zip');
+  const n = zip.readUInt16LE(zip.length - 12);
+  const want = await page.evaluate(() => window.__garden.splitStems(window.__garden.store.project).length);
+  ok('分轨导出 zip', d.suggestedFilename().endsWith('分轨.zip') && n > 1 && n <= want, `${n}/${want} 轨 ${zip.length} 字节`);
+  await page.getByRole('button', { name: '分轨导出' }).click();
+  await page.getByRole('button', { name: '取消分轨' }).click();
+  await page.getByRole('button', { name: '分轨导出' }).waitFor({ timeout: 60000 });
+  ok('分轨导出可以取消', (await page.locator('.toast').textContent()) === '已取消分轨导出');
+}
+// 各轨相加应当就是不过限幅器的整首（选没有失真类效果的预设）
+const sum = await page.evaluate(async () => {
+  const { presets, renderProject, splitStems } = window.__garden;
+  const p = presets.find((x) => x.id === 'ambient').make();
+  const render = async (q) => (await renderProject(q, 4, 2, undefined, { limit: false })).getChannelData(0);
+  const whole = await render(p);
+  const acc = new Float32Array(whole.length);
+  const stems = splitStems(p);
+  for (const s of stems) (await render(s.project)).forEach((x, i) => (acc[i] += x));
+  let diff = 0, peak = 0;
+  for (let i = 0; i < acc.length; i++) { diff = Math.max(diff, Math.abs(acc[i] - whole[i])); peak = Math.max(peak, Math.abs(whole[i])); }
+  return { n: stems.length, diff, peak };
+});
+ok('分轨相加等于整首', sum.n > 2 && sum.peak > 0.1 && sum.diff < 2e-3, `${sum.n} 轨，最大差 ${sum.diff.toExponential(1)}，峰值 ${sum.peak.toFixed(2)}`);
 await page.getByRole('button', { name: '复制分享链接' }).click();
 await page.waitForTimeout(300);
 const link = await page.locator('dialog input[readonly]').inputValue();
@@ -404,6 +431,27 @@ await shot('17-scene');
 await page.getByRole('button', { name: '从这个场景开始听' }).click();
 await page.waitForTimeout(600);
 ok('能从某个场景开始听', (await page.locator('.place').textContent()).startsWith('5.'));
+// 轮换时点别的场景：播放位置一起跳过去，过了小节线也不会被拽回来
+await page.locator('.scene').nth(2).click();
+await page.waitForFunction(() => window.__garden.engine.playing && window.__garden.engine.position % 96 > 40, null, { timeout: 15000 });
+const hop = await page.evaluate(async () => {
+  const { engine, store } = window.__garden;
+  const from = Math.floor(engine.position / 96);
+  while (Math.floor(engine.position / 96) === from) await new Promise((r) => setTimeout(r, 30));
+  await new Promise((r) => setTimeout(r, 200));
+  const start = store.project.scenes.slice(0, 2).reduce((a, s) => a + s.bars, 0);
+  return { scene: store.project.scene, sounding: engine.conductor.scene, from, start };
+});
+ok('轮换时点场景会跳到那里并留下', hop.scene === 2 && hop.sounding === 2 && hop.from === hop.start, JSON.stringify(hop));
+const visible = () => page.locator('.scene:visible').count();
+const filled = await page.evaluate(() => window.__garden.store.project.scenes.filter(Boolean).length);
+const had = await visible();
+await page.evaluate(() => window.__garden.engine.stop());
+for (let i = filled; i < 5; i++) await page.locator('.scene').nth(i).click();
+ok('用满四个场景后长出新的', had === Math.max(4, filled + 1) && (await visible()) === 6, `${had} → ${await visible()}`);
+await shot('18-scenes');
+for (let i = filled; i < 5; i++) await page.keyboard.press('Control+z');
+await page.evaluate(() => window.__garden.engine.start());
 // 提前排好了下一场景、界面还没跟上时改旋钮，声音不能退回旧场景
 const race = await page.evaluate(async () => {
   const { engine, store } = window.__garden;
