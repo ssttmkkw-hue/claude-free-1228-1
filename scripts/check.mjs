@@ -224,6 +224,24 @@ await page.keyboard.type('小号');
 await page.keyboard.press('Enter');
 ok('模块可改名', (await page.locator('.node[data-id="osc1"] .node-name').textContent()) === '小号');
 await shot('10-keys');
+// 画布旋律：手绘与图片取样
+await page.evaluate(() => { const g = window.__garden; g.store.load({ ...g.store.project, mods: g.store.project.mods.filter((m) => m.type === 'out'), cables: [] }); g.board.add('draw'); g.board.fit(); });
+const grid = () => page.evaluate(() => window.__garden.store.project.mods.find((m) => m.type === 'draw').params.grid);
+await page.getByRole('button', { name: '擦干净' }).click();
+const box = await page.locator('.node[data-id="draw1"] canvas').boundingBox();
+await drag({ x: box.x + 3, y: box.y + box.height - 3 }, { x: box.x + box.width - 3, y: box.y + 3 });
+ok('手绘旋律', (await grid()).every((v) => v > 0), (await grid()).join());
+const png = await page.evaluate(() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 320, height: 200 });
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 320, 200);
+  g.fillStyle = '#123'; g.beginPath(); g.moveTo(0, 200); g.lineTo(160, 0); g.lineTo(200, 0); g.lineTo(40, 200); g.fill();
+  return c.toDataURL().split(',')[1];
+});
+await page.locator('.node[data-id="draw1"] input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+await page.waitForTimeout(300);
+ok('图片变旋律', (await grid())[0] > 0 && (await grid())[15] === 0, (await grid()).join());
+await shot('11-draw');
 await page.evaluate(() => { const g = window.__garden; g.store.load(g.presets.find((p) => p.id === 'techno').make()); g.board.fit(); });
 
 // ── 全屏花园 ──
@@ -260,6 +278,13 @@ await phone.screenshot({ path: '.shots/07-phone.png' });
 await phone.locator('.palette-toggle').tap();
 await phone.waitForTimeout(300);
 await phone.screenshot({ path: '.shots/08-phone-palette.png' });
+await phone.touchscreen.tap(200, 200);
+await phone.waitForTimeout(300);
+ok('手机上点空白收起模块库', await phone.evaluate(() => !document.getElementById('app').classList.contains('palette-open')));
+await phone.getByRole('button', { name: '预设', exact: true }).tap();
+await phone.locator('.preset').first().tap();
+await phone.waitForTimeout(1500);
+await phone.screenshot({ path: '.shots/12-phone-preset.png' });
 ok('手机页面不横向溢出', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
 await page.keyboard.press('Escape');

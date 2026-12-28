@@ -168,6 +168,8 @@ input[type='range'] { padding: 0; min-height: 0; border: 0; background: none; ac
 .text-viz { display: flex; gap: 6px; align-items: center; }
 .text-edit { flex: 1; height: 54px; min-height: 0; padding: 4px 6px; resize: none; font: 13px/1.6 var(--serif); }
 .text-char { width: 30px; text-align: center; font: 24px/1 var(--serif); color: var(--note); }
+.draw-tools { display: flex; gap: 6px; margin-top: 5px; }
+.draw-tools button { min-height: 25px; padding: 0 10px; font-size: 12px; }
 .keys-row { display: grid; grid-template-columns: repeat(9, 1fr); gap: 2px; }
 .keys-row button { min-height: 30px; padding: 0 0 2px; align-items: end; font-size: 11px; background: #dfe8da; color: #20332d; border: 0; border-radius: 3px 3px 6px 6px; touch-action: none; }
 .keys-row button:active { background: var(--note); }
@@ -223,7 +225,7 @@ dialog h3 { font-size: 15px; margin-bottom: 8px; }
 .row.big button { min-height: 46px; padding: 0 20px; font-size: 16px; }
 .note { color: var(--muted); font-size: 13px; }
 .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
-.preset { display: grid; justify-items: start; align-content: start; gap: 4px; padding: 14px; min-height: 128px; white-space: normal; text-align: left; border-radius: 12px; }
+.preset { display: grid; justify-items: start; justify-content: start; align-content: start; gap: 4px; padding: 14px; min-height: 128px; white-space: normal; text-align: left; border-radius: 12px; }
 .preset .flower { width: 34px; height: 34px; margin-bottom: 4px; }
 .preset.wild { border-style: dashed; }
 .preset.wild .icon { width: 34px; height: 34px; margin-bottom: 4px; color: var(--fx); stroke-width: 1.4; }

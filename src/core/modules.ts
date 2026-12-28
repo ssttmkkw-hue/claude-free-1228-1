@@ -168,6 +168,15 @@ export const MODULES: readonly ModuleDef[] = [
     ],
   },
   {
+    type: 'draw', name: '画布旋律', category: '音序', petals: 9, width: 384, extra: 176,
+    hint: '在格子上画画，横向是时间，纵向是音高，画什么就唱什么。也可以从照片里取样。',
+    inputs: [], outputs: [NOTE_OUT],
+    params: [
+      { kind: 'steps', id: 'grid', name: '图案', min: 0, max: 1023, def: [1, 2, 4, 8, 16, 32, 64, 32, 16, 8, 4, 2, 5, 0, 10, 0] },
+      rate(4), int('oct', '八度', -3, 3, 0), knob('gate', '时值', 0.1, 4, 0.8, { unit: '步' }), pct('density', '密度', 100), pct('accent', '力度差', 30),
+    ],
+  },
+  {
     type: 'keys', name: '键盘输入', category: '音序', petals: 7, extra: 62,
     hint: '用电脑键盘 A–L、屏幕琴键或 MIDI 键盘弹奏，自动贴合当前音阶。',
     inputs: [], outputs: [NOTE_OUT],
@@ -347,6 +356,10 @@ export function cleanParam(def: ParamDef, value: unknown): ParamValue {
       return typeof value === 'string' ? value.slice(0, def.maxLength) : def.def;
   }
 }
+
+/** “画布旋律”的格子：每列一个整数，第 n 位为 1 表示第 n 级音发声 */
+export const DRAW_COLS = 16;
+export const DRAW_ROWS = 10;
 
 // ── 卡片几何 ──
 // 卡片尺寸由定义直接算出，连线端点因此不需要测量 DOM。数值须与 style.css 保持一致。

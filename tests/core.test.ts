@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Clock, swingTick } from '../src/core/clock';
 import { EnvelopeTracker, type ParamLike } from '../src/core/envelope';
-import { chordDegrees, euclid, markovMatrix, nextGeneration, textToDegrees } from '../src/core/generators';
+import { chordDegrees, euclid, imageToGrid, markovMatrix, nextGeneration, textToDegrees } from '../src/core/generators';
 import { History } from '../src/core/history';
 import { pickWeighted, rand } from '../src/core/rng';
 import { degreeToMidi, getScale, inScale, midiToDegree, midiToFreq, quantize, SCALES } from '../src/core/theory';
@@ -70,6 +70,13 @@ describe('生成算法', () => {
     }
   });
   it('规则 90 是左右异或', () => expect(nextGeneration([0, 0, 1, 0, 0], 90)).toEqual([0, 1, 0, 1, 0]));
+  it('图片取样：亮底暗线与暗底亮线结果一致，纯色为空', () => {
+    const line = (bg: number, ink: number) => Array.from({ length: 160 }, (_, i) => (Math.floor(i / 16) === 9 - Math.floor((i % 16) / 2) ? ink : bg));
+    const want = Array.from({ length: 16 }, (_, x) => 1 << Math.floor(x / 2));
+    expect(imageToGrid(line(255, 0), 16, 10)).toEqual(want);
+    expect(imageToGrid(line(0, 255), 16, 10)).toEqual(want);
+    expect(imageToGrid(new Array(160).fill(128), 16, 10)).toEqual(new Array(16).fill(0));
+  });
   it('文字旋律稳定、含休止、不越界', () => {
     const a = textToDegrees('床前明月光，疑是地上霜。', 6);
     expect(a).toEqual(textToDegrees('床前明月光，疑是地上霜。', 6));

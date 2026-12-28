@@ -207,6 +207,14 @@ export class Performer {
         if (deg === null || r(0) * 100 >= n('density')) return [];
         return emit([pitch(deg)], i === 0 || line[i - 1] === null ? 0.95 : 0.75, n('gate'));
       }
+      case 'draw': {
+        const grid = m.params.grid as number[];
+        const i = step % grid.length;
+        this.steps.set(m.id, i);
+        if (!grid[i] || r(0) * 100 >= n('density')) return [];
+        const notes = Array.from({ length: 10 }, (_, d) => d).filter((d) => (grid[i] >> d) & 1).map(pitch);
+        return emit(notes, velocity(i % 4 === 0), n('gate'));
+      }
       case 'arp': {
         if (!st.held.length || tick >= st.heldUntil) return [];
         const pool = Array.from({ length: n('octaves') }, (_, o) => st.held.map((x) => x + 12 * o)).flat().sort((a, b) => a - b);

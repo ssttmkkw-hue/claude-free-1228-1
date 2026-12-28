@@ -93,3 +93,20 @@ export function textToDegrees(text: string, range: number): (number | null)[] {
   }
   return out;
 }
+
+/**
+ * 把一张缩小后的灰度图（按行排列，第 0 行在最上）变成画布图案。
+ * 只留下与整体明暗反差最大的格子，每列最多 perCol 个音；平淡的列就是休止。
+ */
+export function imageToGrid(luma: readonly number[], cols: number, rows: number, perCol = 2): number[] {
+  const mean = luma.reduce((a, b) => a + b, 0) / luma.length;
+  const spread = Math.sqrt(luma.reduce((a, b) => a + (b - mean) ** 2, 0) / luma.length);
+  return Array.from({ length: cols }, (_, x) => {
+    const cells = Array.from({ length: rows }, (_, y) => ({ row: rows - 1 - y, diff: Math.abs(luma[y * cols + x] - mean) }));
+    return cells
+      .filter((c) => c.diff > Math.max(4, spread * 0.9))
+      .sort((a, b) => b.diff - a.diff)
+      .slice(0, perCol)
+      .reduce((bits, c) => bits | (1 << c.row), 0);
+  });
+}

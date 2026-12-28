@@ -147,7 +147,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
   const top = h('header', { class: 'top' },
     h('div', { class: 'brand' }, flower(5, 'c-audio'), h('h1', {}, '声纹花园')),
     playBtn, muteBtn, nameInput,
-    h('div', { class: 'group' }, undoBtn, redoBtn, button('整理', () => { store.edit(autoLayout(store.project)); board.fit(); }, { icon: 'tidy', title: '按信号流向自动排好模块' })),
+    h('div', { class: 'group' }, undoBtn, redoBtn, button('整理', () => { store.edit(autoLayout(store.project, board.aspect)); board.fit(); }, { icon: 'tidy', title: '按信号流向自动排好模块' })),
     h('div', { class: 'spacer' }),
     button('预设', () => openPresets()), button('工程', () => openFiles()), button('全屏花园', () => { garden.show(); if (!engine.playing) void play(); }), button('帮助', () => openHelp()));
 
@@ -235,6 +235,10 @@ export async function startApp(root: HTMLElement): Promise<void> {
   }
   const paletteToggle = button('添加模块', () => root.classList.toggle('palette-open'), { icon: 'plus', cls: 'palette-toggle' });
 
+  board.el.addEventListener('pointerdown', (e) => {
+    if (!(e.target as Element).closest('.palette-toggle')) root.classList.remove('palette-open');
+  }, true);
+
   const selBar = h('div', { class: 'sel-bar', hidden: true },
     button('复制', () => board.duplicateSelection(), { icon: 'copy', title: '复制所选（Ctrl+D）' }), button('删除', () => board.deleteSelection(), { icon: 'trash', title: '删除所选（Delete）' }));
   const zoom = h('div', { class: 'zoom' },
@@ -305,10 +309,10 @@ export async function startApp(root: HTMLElement): Promise<void> {
   };
   function openPresets(): void {
     const grow = h('button', { type: 'button', class: 'preset wild' }, icon('dice'), h('b', {}, '随机长一座'), h('span', {}, '撒一把没人见过的种子，每次都是全新的花园'));
-    grow.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(growGarden(randomSeedName())); });
+    grow.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(autoLayout(growGarden(randomSeedName()), board.aspect)); });
     const d = dialog('选一座花园', h('div', { class: 'presets' }, ...PRESETS.map((x, i) => {
       const b = h('button', { type: 'button', class: `preset p${i % 4}` }, flower(4 + (i % 6), ''), h('b', {}, x.title), h('span', {}, x.desc));
-      b.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(x.make()); });
+      b.addEventListener('click', () => { d.close(); writeFlag('visited', '1'); openWith(autoLayout(x.make(), board.aspect)); });
       return b;
     }), grow), h('p', { class: 'note' }, '选好就会开始播放。当前的作品可以用撤销找回来。'));
   }
@@ -406,7 +410,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
     const d = dialog('欢迎来到声纹花园',
       h('p', { class: 'lead' }, '这里的音乐不是谱好的，是长出来的。你种下几条规则，浏览器替你演奏一首不会重复的曲子。'),
       h('div', { class: 'row big' },
-        button('先听一首', () => { d.close(); openWith(PRESETS[0].make()); }, { cls: 'primary', icon: 'play' }),
+        button('先听一首', () => { d.close(); openWith(autoLayout(PRESETS[0].make(), board.aspect)); }, { cls: 'primary', icon: 'play' }),
         button('三步连出第一个声音', () => { d.close(); tour.start(); }, { icon: 'leaf' })),
       h('p', { class: 'note' }, '建议戴上耳机。所有声音都在你的浏览器里实时合成，不联网。'));
     d.addEventListener('close', () => writeFlag('visited', '1'));

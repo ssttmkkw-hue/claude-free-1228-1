@@ -234,6 +234,6 @@ export function buildRecipe(r: Recipe): Project {
   }
   return autoLayout(p);
 }
-const NOTE_TYPES = new Set(['prob', 'euclid', 'markov', 'chord', 'cell', 'text', 'keys', 'arp', 'shift']);
+const NOTE_TYPES = new Set(['prob', 'euclid', 'markov', 'chord', 'cell', 'text', 'draw', 'keys', 'arp', 'shift']);
 
 export const PRESETS = RECIPES.map((r) => ({ id: r.id, title: r.title, desc: r.desc, make: () => buildRecipe(r) }));

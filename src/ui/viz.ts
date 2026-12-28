@@ -1,8 +1,8 @@
 /** 模块卡片上的专用小画面：步进格、欧几里得圆环、旋律轨迹、包络曲线…… */
-import { euclid } from '../core/generators';
-import type { Params, ParamValue } from '../core/modules';
+import { euclid, imageToGrid } from '../core/generators';
+import { DRAW_COLS, DRAW_ROWS, type Params, type ParamValue } from '../core/modules';
 import type { PlayedNote } from '../audio/engine';
-import { clamp, h } from './dom';
+import { clamp, h, toast } from './dom';
 
 export interface Viz {
   el: HTMLElement;
@@ -227,6 +227,109 @@ function cellViz(host: VizHost): Viz {
   };
 }
 
+function drawViz(host: VizHost): Viz {
+  const W = 368, H = 140;
+  const { el, g } = surface(W, H, '旋律画布，16 列 10 行。方向键移动，回车画上或擦掉。', true);
+  el.classList.add('editable');
+  let grid: number[] = [], now = -1, cur: [number, number] | null = null;
+  const cw = W / DRAW_COLS, ch = H / DRAW_ROWS;
+  const draw = () => {
+    g.clearRect(0, 0, W, H);
+    for (let x = 0; x < DRAW_COLS; x++) for (let y = 0; y < DRAW_ROWS; y++) {
+      const on = (grid[x] >> (DRAW_ROWS - 1 - y)) & 1;
+      g.fillStyle = on ? (x === now ? C.bright : C.note) : x === now ? '#2b4940' : x % 4 === 0 ? '#1d302b' : '#182925';
+      g.fillRect(x * cw + 0.75, y * ch + 0.75, cw - 1.5, ch - 1.5);
+    }
+    if (cur) {
+      g.strokeStyle = C.bright;
+      g.lineWidth = 1.5;
+      g.strokeRect(cur[0] * cw + 1, cur[1] * ch + 1, cw - 2, ch - 2);
+    }
+  };
+  const put = (x: number, y: number, on: boolean) => {
+    const bit = 1 << (DRAW_ROWS - 1 - y);
+    const v = on ? grid[x] | bit : grid[x] & ~bit;
+    if (v !== grid[x]) host.set('grid', grid.map((c, i) => (i === x ? v : c)), 'grid');
+  };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    const box = el.getBoundingClientRect();
+    const at = (ev: PointerEvent) => [clamp(Math.floor(((ev.clientX - box.left) / box.width) * DRAW_COLS), 0, DRAW_COLS - 1), clamp(Math.floor(((ev.clientY - box.top) / box.height) * DRAW_ROWS), 0, DRAW_ROWS - 1)] as const;
+    const [x0, y0] = at(e);
+    // 落笔在空格上就是画，落在有色格上就是擦
+    const on = !((grid[x0] >> (DRAW_ROWS - 1 - y0)) & 1);
+    let last = [x0, y0];
+    const move = (ev: PointerEvent) => {
+      const [x, y] = at(ev);
+      // 补齐快速划过时跳过的格子
+      const n = Math.max(1, Math.abs(x - last[0]), Math.abs(y - last[1]));
+      for (let i = 0; i <= n; i++) put(Math.round(last[0] + ((x - last[0]) * i) / n), Math.round(last[1] + ((y - last[1]) * i) / n), on);
+      last = [x, y];
+    };
+    move(e);
+    const end = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', end);
+      el.removeEventListener('pointercancel', end);
+      host.end();
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  });
+  el.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (step) cur = cur ? [clamp(cur[0] + step[0], 0, DRAW_COLS - 1), clamp(cur[1] + step[1], 0, DRAW_ROWS - 1)] : [0, DRAW_ROWS - 1];
+    else if (e.key === 'Enter' && cur) {
+      put(cur[0], cur[1], !((grid[cur[0]] >> (DRAW_ROWS - 1 - cur[1])) & 1));
+      host.end();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+    draw();
+  });
+  el.addEventListener('blur', () => { cur = null; draw(); });
+
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
+  file.addEventListener('change', async () => {
+    const f = file.files?.[0];
+    file.value = '';
+    if (!f) return;
+    try {
+      const img = await createImageBitmap(f);
+      const c = h('canvas', { width: DRAW_COLS, height: DRAW_ROWS });
+      const cg = c.getContext('2d', { willReadFrequently: true })!;
+      cg.imageSmoothingQuality = 'high';
+      cg.fillStyle = '#fff';
+      cg.fillRect(0, 0, DRAW_COLS, DRAW_ROWS);
+      cg.drawImage(img, 0, 0, DRAW_COLS, DRAW_ROWS);
+      const px = cg.getImageData(0, 0, DRAW_COLS, DRAW_ROWS).data;
+      const luma = Array.from({ length: DRAW_COLS * DRAW_ROWS }, (_, i) => 0.3 * px[i * 4] + 0.59 * px[i * 4 + 1] + 0.11 * px[i * 4 + 2]);
+      const next = imageToGrid(luma, DRAW_COLS, DRAW_ROWS);
+      if (!next.some(Boolean)) return toast('这张图太平淡了，换一张明暗分明的试试');
+      host.set('grid', next, 'image');
+      host.end();
+      toast('图片已变成旋律');
+    } catch {
+      toast('没能读取这张图片');
+    }
+  });
+  const btn = (text: string, fn: () => void) => {
+    const b = h('button', { type: 'button' }, text);
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('click', fn);
+    return b;
+  };
+  return {
+    el: h('div', {}, el, h('div', { class: 'draw-tools' }, btn('从图片取样', () => file.click()), btn('擦干净', () => { host.set('grid', grid.map(() => 0), 'clear'); host.end(); }), file)),
+    update(p) { grid = p.grid as number[]; draw(); },
+    note(e) { now = e.step % DRAW_COLS; draw(); },
+    reset() { now = -1; draw(); },
+  };
+}
+
 function textViz(host: VizHost): Viz {
   const area = h('textarea', { class: 'text-edit', rows: 2, maxlength: 200, 'aria-label': '要唱的文字', spellcheck: 'false' });
   const char = h('span', { class: 'text-char', 'aria-hidden': 'true' });
@@ -319,6 +422,7 @@ export function createViz(type: string, host: VizHost): Viz | null {
     case 'euclid': return euclidViz();
     case 'markov': return trailViz();
     case 'cell': return cellViz(host);
+    case 'draw': return drawViz(host);
     case 'text': return textViz(host);
     case 'keys': return keysViz(host);
     case 'env': return curveViz('env');

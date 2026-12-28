@@ -100,10 +100,15 @@ export class Board {
     const b = this.el.getBoundingClientRect();
     const px = (cx ?? b.left + b.width / 2) - b.left;
     const py = (cy ?? b.top + b.height / 2) - b.top;
-    const k = clamp(this.view.k * factor, 0.2, 2);
+    const k = clamp(this.view.k * factor, 0.12, 2);
     const f = k / this.view.k;
     this.view = { x: px - (px - this.view.x) * f, y: py - (py - this.view.y) * f, k };
     this.applyView();
+  }
+  /** 画布的宽高比，供自动布局参考；太极端时收敛一些 */
+  get aspect(): number {
+    const b = this.el.getBoundingClientRect();
+    return b.height ? clamp(b.width / b.height, 0.6, 2.4) : 1.75;
   }
   /** 把全部模块放进视野 */
   fit(max = 1): void {
@@ -114,7 +119,7 @@ export class Board {
     const box = mods.map((m) => ({ x: m.x, y: m.y, ...moduleSize(m.type) }));
     const x0 = Math.min(...box.map((m) => m.x)), y0 = Math.min(...box.map((m) => m.y));
     const x1 = Math.max(...box.map((m) => m.x + m.w)), y1 = Math.max(...box.map((m) => m.y + m.h));
-    const k = clamp(Math.min((b.width - 48) / (x1 - x0), (height - 48) / (y1 - y0)), 0.2, max);
+    const k = clamp(Math.min((b.width - 48) / (x1 - x0), (height - 48) / (y1 - y0)), 0.12, max);
     this.view = { k, x: (b.width - (x0 + x1) * k) / 2, y: (height - (y0 + y1) * k) / 2 };
     this.applyView();
   }
