@@ -1,0 +1,20 @@
+{
+  "name": "shengwen-huayuan",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "声纹花园：不懂乐理也能玩的生成音乐工作台",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "check": "node scripts/check.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

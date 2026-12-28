@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { exportMidi, performBars, varLen } from '../src/core/midi';
+import { MODULES, moduleSize } from '../src/core/modules';
+import { Performer } from '../src/core/performer';
+import { addMod, applyScene, autoLayout, connect, connectError, duplicateMods, emptyProject, enterScene, findMod, parseProject, removeMods, sceneAtBar, serializeProject, setParam, type Project } from '../src/core/project';
+import { PRESETS } from '../src/core/presets';
+import { getScale, inScale } from '../src/core/theory';
+import { encodeWav } from '../src/core/wav';
+
+const add = (p: Project, type: string, params = {}) => addMod(p, type, 0, 0, params)!.project;
+const wire = (p: Project, a: string, ap: string, b: string, bp: string) => {
+  const r = connect(p, a, ap, b, bp);
+  if (r.error) throw new Error(r.error);
+  return r.project;
+};
+
+describe('连线规则', () => {
+  const p = add(add(add(add(emptyProject(), 'osc'), 'prob'), 'filter'), 'delay');
+  it('音符只接音符', () => {
+    expect(connectError(p, 'prob1', 'note', 'osc1', 'note')).toBeNull();
+    expect(connectError(p, 'prob1', 'note', 'filter1', 'in')).toMatch('音符');
+    expect(connectError(p, 'osc1', 'out', 'osc1', 'note')).toMatch('音符');
+    expect(connectError(p, 'osc1', 'out', 'filter1', 'cv')).toBeNull();
+  });
+  it('拒绝重复、成环与不存在的端口', () => {
+    let q = wire(p, 'osc1', 'out', 'filter1', 'in');
+    expect(connectError(q, 'osc1', 'out', 'filter1', 'in')).toMatch('已经');
+    q = wire(q, 'filter1', 'out', 'delay1', 'in');
+    expect(connectError(q, 'delay1', 'out', 'filter1', 'in')).toMatch('一圈');
+    expect(connectError(q, 'delay1', 'out', 'delay1', 'in')).toMatch('一圈');
+    expect(connectError(q, 'nope', 'out', 'delay1', 'in')).toMatch('找不到');
+  });
+  it('删除模块带走连线，主输出删不掉', () => {
+    const q = removeMods(wire(p, 'osc1', 'out', 'out1', 'in'), ['osc1', 'out1']);
+    expect(q.cables).toHaveLength(0);
+    expect(findMod(q, 'out1')).toBeTruthy();
+  });
+  it('复制时保留内部连线', () => {
+    const { project, ids } = duplicateMods(wire(p, 'prob1', 'note', 'osc1', 'note'), ['prob1', 'osc1']);
+    expect(ids).toEqual(['prob2', 'osc2']);
+    expect(project.cables.some((c) => c.from === 'prob2' && c.to === 'osc2')).toBe(true);
+  });
+});
+
+describe('场景', () => {
+  it('编辑写进当前场景，切换互不影响', () => {
+    let p = add(emptyProject(), 'osc');
+    p = enterScene(p, 0);
+    p = setParam(p, 'osc1', 'level', 10);
+    p = enterScene(p, 1);
+    p = setParam(p, 'osc1', 'level', 90);
+    expect(findMod(enterScene(p, 0), 'osc1')!.params.level).toBe(10);
+    expect(findMod(applyScene(enterScene(p, 0), 1), 'osc1')!.params.level).toBe(90);
+  });
+  it('按小节轮换', () => {
+    const p = PRESETS.find((x) => x.id === 'techno')!.make();
+    expect([0, 3, 4, 11, 12, 16, 23, 24].map((b) => sceneAtBar(p, b))).toEqual([0, 0, 1, 1, 2, 3, 3, 0]);
+    expect(sceneAtBar({ ...p, arrange: false }, 5)).toBeNull();
+  });
+});
+
+describe('存档', () => {
+  it('往返无损', () => {
+    for (const x of PRESETS) {
+      const p = x.make();
+      const q = parseProject(JSON.parse(serializeProject(p)));
+      expect(q.mods).toEqual(p.mods);
+      expect(q.scenes).toEqual(p.scenes);
+      expect(q.cables.map(({ id: _, ...c }) => c)).toEqual(p.cables.map(({ id: _, ...c }) => c));
+    }
+  });
+  it('拒绝无关文件，修好坏数据', () => {
+    for (const bad of [null, 3, [], {}, { mods: 1 }]) expect(() => parseProject(bad)).toThrow();
+    const p = parseProject({
+      bpm: 1e9, scale: '??', seed: 5, mods: [
+        { id: 'a', type: 'osc', x: NaN, params: { wave: 99, level: 'x', oct: -50 } }, { id: 'a', type: 'osc' }, { id: '<b>', type: 'osc' }, { id: 'z', type: '__proto__' }, null,
+        { id: 'p', type: 'prob', params: { prob: [1, 'x', 999] } },
+      ], cables: [{ from: 'a', fromPort: 'out', to: 'q', toPort: 'in' }, 7], scenes: 'x', scene: 2,
+    });
+    expect(p.bpm).toBe(220);
+    expect(p.mods.map((m) => m.type)).toEqual(['osc', 'prob', 'out']);
+    expect(p.mods[0].params).toMatchObject({ wave: 3, level: 70, oct: -3 });
+    expect((p.mods[1].params.prob as number[]).slice(0, 4)).toEqual([1, 0, 100, 0]);
+    expect(p.cables).toEqual([]);
+    expect(p.scene).toBeNull();
+  });
+});
+
+describe('演奏', () => {
+  it('同种子逐音相同，换种子就不同', () => {
+    for (const x of PRESETS) {
+      const p = x.make();
+      const a = performBars(p, 16);
+      expect(a.length).toBeGreaterThan(20);
+      expect(performBars(p, 16)).toEqual(a);
+      expect(performBars({ ...p, seed: '另一颗种子' }, 16)).not.toEqual(a);
+    }
+  });
+  it('所有音符都在音阶内，且音高合理', () => {
+    for (const x of PRESETS) for (const scale of ['miyako', 'ryukyu', 'gong', 'blues', 'harmonic']) {
+      const p = { ...x.make(), scale, root: 8 };
+      for (const e of performBars(p, 12)) for (const n of e.notes) {
+        expect(inScale(n, 8, getScale(scale))).toBe(true);
+        expect(n).toBeGreaterThan(12);
+        expect(n).toBeLessThan(120);
+      }
+    }
+  });
+  it('每种音序器在参数极端时都不出错', () => {
+    for (const def of MODULES.filter((m) => m.outputs.some((o) => o.signal === 'note'))) {
+      for (const end of ['min', 'max'] as const) {
+        const params = Object.fromEntries(def.params.flatMap((d) => (d.kind === 'knob' ? [[d.id, d[end]]] : [])));
+        let p = add(add(emptyProject(), 'chord', { rate: 5 }), def.type, params);
+        const id = p.mods.at(-1)!.id;
+        if (def.inputs.length) p = wire(p, 'chord1', 'note', id, 'note');
+        for (const e of performBars(p, 8)) expect(e.notes.length > 0 && e.notes.every(Number.isFinite) && e.vel > 0 && e.vel <= 1 && e.dur > 0).toBe(true);
+      }
+    }
+  });
+  it('概率 100 必响，概率 0 必静', () => {
+    const run = (v: number) => performBars(add(emptyProject(), 'prob', { prob: new Array(16).fill(v), drift: 0 }), 4).length;
+    expect(run(100)).toBe(64);
+    expect(run(0)).toBe(0);
+  });
+  it('琶音器拆开和弦', () => {
+    let p = add(add(emptyProject(), 'chord', { voices: 3 }), 'arp', { density: 100, octaves: 1 });
+    p = wire(p, 'chord1', 'note', 'arp1', 'note');
+    const ev = performBars(p, 1);
+    const chord = ev.find((e) => e.from === 'chord1')!.notes;
+    expect(ev.filter((e) => e.from === 'arp1').slice(0, 3).map((e) => e.notes[0])).toEqual(chord);
+  });
+  it('现场弹奏只经过变换，不触发其他音序器', () => {
+    let p = add(add(add(emptyProject(), 'keys'), 'shift', { oct: 1 }), 'prob');
+    p = wire(p, 'keys1', 'note', 'shift1', 'note');
+    const out = new Performer(p).tick(5.5, [{ from: 'keys1', notes: [60], vel: 1, dur: 6, step: 0 }]);
+    expect(out.map((e) => [e.from, e.notes])).toEqual([['keys1', [60]], ['shift1', [72]]]);
+  });
+});
+
+describe('导出', () => {
+  it('变长整数', () => {
+    expect([0, 127, 128, 8192, 0x0fffffff].map(varLen)).toEqual([[0], [127], [0x81, 0], [0xc0, 0], [255, 255, 255, 127]]);
+  });
+  it('MIDI 结构完整，音符开关成对', () => {
+    for (const x of PRESETS) {
+      const d = exportMidi(x.make(), 8);
+      const u32 = (i: number) => (d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3];
+      let at = 14, tracks = 0, on = 0, off = 0;
+      while (at < d.length) {
+        expect(String.fromCharCode(...d.slice(at, at + 4))).toBe('MTrk');
+        const end = at + 8 + u32(at + 4);
+        let i = at + 8;
+        const vlq = () => { let v = 0, b; do { b = d[i++]; v = (v << 7) | (b & 127); } while (b & 128); return v; };
+        while (i < end) {
+          vlq();
+          const s = d[i++];
+          if (s === 0xff) { i++; const n = vlq(); i += n; } else { if (s >> 4 === 9) on++; else off++; expect(d[i] < 128 && d[i + 1] < 128).toBe(true); i += 2; }
+        }
+        expect(i).toBe(end);
+        at = end;
+        tracks++;
+      }
+      expect(tracks).toBe((d[10] << 8) | d[11]);
+      expect(on).toBeGreaterThan(10);
+      expect(on).toBe(off);
+    }
+  });
+  it('WAV 头与限幅', () => {
+    const v = new DataView(encodeWav([new Float32Array([0, 2]), new Float32Array([-2, 0.5])], 44100));
+    expect(v.byteLength).toBe(52);
+    expect([44, 46, 48, 50].map((i) => v.getInt16(i, true))).toEqual([0, -32767, 32767, 16384]);
+  });
+});
+
+describe('布局', () => {
+  it('自动整理后卡片互不重叠', () => {
+    for (const x of PRESETS) {
+      const { mods } = autoLayout(x.make());
+      for (const a of mods) for (const b of mods) {
+        if (a.id >= b.id) continue;
+        const s = moduleSize(a.type), t = moduleSize(b.type);
+        expect(a.x + s.w <= b.x || b.x + t.w <= a.x || a.y + s.h <= b.y || b.y + t.h <= a.y).toBe(true);
+      }
+    }
+  });
+});
