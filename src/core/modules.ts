@@ -22,6 +22,8 @@ export interface KnobDef {
   /** 对数手感，适合频率和时间 */
   log?: boolean;
   unit?: string;
+  /** 场景渐变时不慢慢滑过去，而是直接换：步数、八度这类整数，以及重算代价很大的混响形状 */
+  whole?: boolean;
 }
 export interface SelectDef {
   kind: 'select';
@@ -96,7 +98,7 @@ const knob = (id: string, name: string, min: number, max: number, def: number, m
 });
 const pick = (id: string, name: string, options: readonly string[], def = 0): SelectDef => ({ kind: 'select', id, name, options, def });
 const pct = (id: string, name: string, def: number, min = 0, max = 100) => knob(id, name, min, max, def, { step: 1, unit: '%' });
-const int = (id: string, name: string, min: number, max: number, def: number, unit?: string) => knob(id, name, min, max, def, { step: 1, unit });
+const int = (id: string, name: string, min: number, max: number, def: number, unit?: string) => knob(id, name, min, max, def, { step: 1, unit, whole: true });
 const sec = (id: string, name: string, min: number, max: number, def: number) => knob(id, name, min, max, def, { log: true, unit: 's' });
 const rate = (def: number) => pick('rate', '步长', RATE_NAMES, def);
 const port = (id: string, name: string, signal: Signal): PortDef => ({ id, name, signal });
@@ -304,7 +306,7 @@ export const MODULES: readonly ModuleDef[] = [
     type: 'reverb', name: '混响', category: '处理', petals: 10,
     hint: '把声音放进房间、山洞或教堂。',
     inputs: [AUDIO_IN], outputs: [AUDIO_OUT],
-    params: [sec('size', '空间', 0.3, 10, 3), pct('damp', '柔和', 50), pct('mix', '混合', 35)],
+    params: [{ ...sec('size', '空间', 0.3, 10, 3), whole: true }, { ...pct('damp', '柔和', 50), whole: true }, pct('mix', '混合', 35)],
   },
   {
     type: 'pan', name: '声像', category: '处理', petals: 3,

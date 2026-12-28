@@ -107,6 +107,12 @@ const stopAll = (nodes: AudioScheduledSourceNode[]) =>
     n.disconnect();
   });
 
+/** 换声源时，旧的留到 time 再停：场景切换是提前排好的，立刻掐断会空出一小段 */
+function retire(src: AudioScheduledSourceNode, time: number) {
+  src.onended = () => src.disconnect();
+  src.stop(time);
+}
+
 const WAVES: OscillatorType[] = ['sine', 'triangle', 'sawtooth', 'square'];
 /** 各波形响度差别很大，先拉到相近的水平 */
 const WAVE_GAIN = [0.5, 0.52, 0.24, 0.2];
@@ -172,7 +178,7 @@ const noise: Factory = (env, id) => {
       m.done();
       if (num(u, 'color') === color) return;
       color = num(u, 'color');
-      if (src) stopAll([src]);
+      if (src) retire(src, u.time);
       src = env.ctx.createBufferSource();
       src.buffer = noiseBuffer(env, color, env.seed ^ hashString(id));
       src.loop = true;
@@ -404,7 +410,7 @@ const lfo: Factory = (e, id) => {
       const swap = next !== wave;
       if (swap) {
         wave = next;
-        if (src) stopAll([src]);
+        if (src) retire(src, u.time);
         if (wave < 4) {
           src = ctx.createOscillator();
           src.type = WAVES[wave];

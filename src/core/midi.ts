@@ -1,8 +1,9 @@
 /** 把工程演奏若干小节，写成标准 MIDI 文件（格式 1，每个音序器一条音轨）。 */
+import { Conductor } from './arrange';
 import { PPQ, swingTick, TICKS_PER_BAR } from './clock';
 import { mustDef } from './modules';
 import { Performer } from './performer';
-import { applyScene, modName, sceneAtBar, type Mod, type Project } from './project';
+import { applyScene, modName, type Mod, type Project } from './project';
 
 /** 文件内每四分音符的 tick 数；比内部精度高，以保留摇摆 */
 const FILE_PPQ = 480;
@@ -35,20 +36,13 @@ function soundingKeys(sink: Mod, notes: readonly number[]): number[] {
 
 /** 从头演奏 bars 小节，返回全部音符。会按编排切换场景。 */
 export function performBars(project: Project, bars: number): NoteEvent[] {
-  let current = project;
-  let scene: number | null = null;
+  const conductor = new Conductor(project);
   const performer = new Performer(project);
   const out: NoteEvent[] = [];
   for (let tick = 0; tick < bars * TICKS_PER_BAR; tick++) {
-    if (tick % TICKS_PER_BAR === 0) {
-      const next = sceneAtBar(project, tick / TICKS_PER_BAR);
-      if (next !== null && next !== scene) {
-        scene = next;
-        current = applyScene(project, next);
-        performer.update(current);
-      }
-    }
-    for (const e of performer.tick(tick)) out.push({ from: e.from, tick: swingTick(tick, project.swing), notes: e.notes, vel: e.vel, dur: e.dur, scene });
+    const next = conductor.advance(tick);
+    if (next) performer.update(next);
+    for (const e of performer.tick(tick)) out.push({ from: e.from, tick: swingTick(tick, project.swing), notes: e.notes, vel: e.vel, dur: e.dur, scene: conductor.scene });
   }
   return out;
 }

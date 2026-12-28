@@ -17,8 +17,8 @@ export interface Recipe {
   mods: Record<string, [string, Params?]>;
   /** "a > b.口"；省略端口时用该模块第一个口 */
   wires: string[];
-  /** 场景：小节数 + 相对基础参数的改动 */
-  scenes?: [number, Record<string, Params>][];
+  /** 场景：小节数、相对基础参数的改动、渐变小节数 */
+  scenes?: [number, Record<string, Params>, number?][];
 }
 
 /** 步长下标，对应 modules.ts 的 RATES */
@@ -103,7 +103,7 @@ const RECIPES: readonly Recipe[] = [
       '和弦 > 琶音', '琶音 > 刺', '刺 > 回声', '回声 > 空间', '空间 > out'],
     scenes: [
       [4, { 镲谱: { prob: 0 }, 拍手谱: { prob: 0 }, 酸: { cutoff: 140, depth: 20 }, 琶音: { density: 14 } }],
-      [8, {}],
+      [8, {}, 4],
       [4, { 底鼓谱: { prob: 0 }, 拍手谱: { prob: 0 }, 酸: { cutoff: 420, depth: 12 }, 琶音: { density: 78 }, 回声: { feedback: 72 } }],
       [8, { 酸: { cutoff: 480, depth: 42 }, 琶音: { density: 52 }, 咆哮: { amount: 52 } }],
     ],
@@ -228,7 +228,7 @@ export function buildRecipe(r: Recipe): Project {
       const s = r.scenes![i];
       if (!s) return null;
       const changes = new Map(Object.entries(s[1]).map(([name, v]) => [ids[name], v]));
-      return { bars: s[0], params: Object.fromEntries(p.mods.map((m) => [m.id, { ...m.params, ...changes.get(m.id) }])) };
+      return { bars: s[0], ...(s[2] && { fade: s[2] }), params: Object.fromEntries(p.mods.map((m) => [m.id, { ...m.params, ...changes.get(m.id) }])) };
     });
     p = applyScene({ ...p, scenes, arrange: true }, 0);
   }

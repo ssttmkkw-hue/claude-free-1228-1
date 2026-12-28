@@ -1,7 +1,8 @@
 /** 离线渲染：用同一套机架和演奏器，把若干小节直接算成音频。 */
+import { Conductor } from '../core/arrange';
 import { Clock, TICKS_PER_BAR } from '../core/clock';
 import { Performer } from '../core/performer';
-import { applyScene, sceneAtBar, type Project } from '../core/project';
+import type { Project } from '../core/project';
 import { createMaster, Rack } from './rack';
 import { loadWorklets } from './worklet';
 
@@ -11,25 +12,22 @@ export async function renderProject(project: Project, bars: number, tail = 4, on
   const ctx = new OfflineAudioContext(2, Math.ceil(length * sampleRate), sampleRate);
   const worklets = await loadWorklets(ctx);
   const { input } = createMaster(ctx, ctx.destination);
-  const first = sceneAtBar(project, 0);
-  let scene = first;
-  let current = first === null ? project : applyScene(project, first);
+  const conductor = new Conductor(project);
+  const first = conductor.advance(0)!;
   const rack = new Rack(ctx, input, project.seed, worklets);
-  rack.sync(current, 0);
-  const performer = new Performer(current);
+  rack.sync(first, 0);
+  const performer = new Performer(first);
   const clock = new Clock(0.02, project.bpm, project.swing);
 
   const doBar = (bar: number) => {
-    const next = sceneAtBar(project, bar);
-    if (next !== null && next !== scene) {
-      scene = next;
-      current = applyScene(project, next);
-      performer.update(current);
-      rack.sync(current, clock.timeOf(bar * TICKS_PER_BAR));
-    }
     for (let i = 0; i < TICKS_PER_BAR; i++) {
       const tick = bar * TICKS_PER_BAR + i;
       const time = clock.timeOf(tick);
+      const next = conductor.advance(tick);
+      if (next) {
+        performer.update(next);
+        rack.sync(next, time);
+      }
       for (const e of performer.tick(tick)) rack.play(e, time, e.dur * clock.tickDuration);
     }
   };

@@ -43,6 +43,8 @@ export class Rack {
   private wires = new Map<string, { cable: Cable; gain: GainNode; from: GainNode }>();
   private noteWires = new Map<string, string[]>();
   private project: Project | null = null;
+  /** 正在淡出、尚未拆除的部分 */
+  private leaving = new Set<() => void>();
   private samples = new Float32Array(256);
   private readonly env: Env;
   private readonly live: boolean;
@@ -134,7 +136,10 @@ export class Rack {
   private fadeOut(node: GainNode, then: () => void): void {
     if (!this.live) return then();
     node.gain.setTargetAtTime(0, this.ctx.currentTime, 0.012);
-    setTimeout(then, 90);
+    // 淡出途中整个机架可能被拆掉；登记下来，保证恰好清理一次
+    const finish = () => this.leaving.delete(finish) && then();
+    this.leaving.add(finish);
+    setTimeout(finish, 90);
   }
 
   play(e: Emission, time: number, seconds: number): void {
@@ -157,6 +162,7 @@ export class Rack {
   }
 
   dispose(): void {
+    for (const finish of [...this.leaving]) finish();
     for (const s of this.slots.values()) {
       s.inst.dispose();
       s.inst.out.disconnect();

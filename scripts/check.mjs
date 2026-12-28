@@ -291,6 +291,8 @@ await phone.getByRole('button', { name: '预设', exact: true }).tap();
 await phone.locator('.preset').first().tap();
 await phone.waitForTimeout(1500);
 await phone.screenshot({ path: '.shots/12-phone-preset.png' });
+await phone.locator('.top').evaluate((el) => { el.scrollLeft = 9999; });
+ok('手机上播放键始终可见', await phone.locator('.play').evaluate((el) => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('.play') === el; }));
 ok('手机页面不横向溢出', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
 await page.locator('section > .slots button.sure, section > .slots li button').last().click();
@@ -342,12 +344,153 @@ await page.mouse.move(plug.x - 60, plug.y + 80, { steps: 3 });
 await page.mouse.up();
 ok('拔线时按 Esc，线会插回去', (await count()) === '3,1', await count());
 
+// ── 模块组、备份恢复 ──
+await page.evaluate(() => window.__garden.board.selectAll());
+await page.getByRole('button', { name: '存为模块组' }).click();
+await page.getByLabel('模块组名字').fill('小合奏');
+await page.keyboard.press('Enter');
+ok('模块组出现在模块库', (await page.locator('.snip button').first().textContent()) === '小合奏');
+await page.evaluate(() => { const g = window.__garden; const p = g.store.project; g.store.load({ ...p, name: '另一座', mods: p.mods.filter((m) => m.type === 'out'), cables: [] }); g.board.fit(); });
+await page.locator('.snip button').first().click();
+ok('在别的工程里种下模块组', (await count()) === '3,1', await count());
+const overlaps = await page.evaluate(() => {
+  const r = [...document.querySelectorAll('.node')].map((e) => e.getBoundingClientRect());
+  return r.filter((a, i) => r.some((b, k) => k > i && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)).length;
+});
+ok('种下的模块组不压住已有模块', overlaps === 0, overlaps);
+await shot('15-snip');
+await page.getByRole('button', { name: '工程', exact: true }).click();
+const beforeSave = await page.locator('.replaced li').count();
+await page.getByRole('button', { name: '保存', exact: true }).click();
+const [pack] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '备份全部存档' }).click()]);
+const packText = readFileSync(await pack.path());
+await page.locator('section > .slots li button').last().click();
+await page.getByRole('button', { name: '确认删除' }).click();
+await page.keyboard.press('Escape');
+await page.locator('.snip').hover();
+await page.locator('.snip button').last().click();
+await page.locator('.snip button.sure').click();
+ok('模块组可删除，删光后标题收起', (await page.locator('.snip').count()) === 0 && !(await page.getByText('我的模块组', { exact: true }).isVisible()));
+await page.getByRole('button', { name: '工程', exact: true }).click();
+await page.locator('dialog input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: packText });
+await page.waitForTimeout(200);
+ok('备份能恢复存档与模块组', (await page.locator('section > .slots li b').first().textContent()) === '另一座' && (await page.locator('.snip').count()) === 1, await page.locator('.toast').textContent());
+await shot('16-backup');
+await page.locator('dialog input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: packText });
+await page.waitForTimeout(200);
+ok('重复恢复不会多出一份', (await page.locator('section > .slots li b').count()) === 1);
+await page.keyboard.press('Escape');
+await page.getByRole('button', { name: '预设', exact: true }).click();
+await page.locator('.preset', { hasText: 'Techno' }).click();
+await page.getByRole('button', { name: '工程', exact: true }).click();
+ok('存过档的作品不占用备份位', (await page.locator('.replaced li').count()) === beforeSave && (await page.locator('.replaced li b').first().textContent()) !== '另一座');
+await page.keyboard.press('Escape');
+
+// ── 跳转与场景渐变 ──
+await page.waitForFunction(() => window.__garden.engine.playing);
+await page.locator('.place').click();
+await page.locator('.place-input').fill('5');
+await page.keyboard.press('Enter');
+await page.waitForFunction(() => window.__garden.engine.position > 4 * 96 + 60, null, { timeout: 10000 });
+const mid = await page.evaluate(() => {
+  const { engine, store } = window.__garden;
+  const find = (p) => p.mods.find((m) => m.label === '酸').params.cutoff;
+  return { bar: document.querySelector('.place').textContent, scene: store.project.scene, now: find(engine.conductor.sounding), goal: find(store.project), start: store.project.scenes[0].params[store.project.mods.find((m) => m.label === '酸').id].cutoff };
+});
+ok('跳到第 5 小节，界面跟到场景 B', mid.bar.startsWith('5.') && mid.scene === 1, JSON.stringify(mid));
+ok('渐变途中滤波处在两个场景之间', mid.now > mid.start && mid.now < mid.goal, mid.now.toFixed(0));
+await page.locator('.scene').nth(1).click();
+await shot('17-scene');
+await page.getByRole('button', { name: '从这个场景开始听' }).click();
+await page.waitForTimeout(600);
+ok('能从某个场景开始听', (await page.locator('.place').textContent()).startsWith('5.'));
+// 提前排好了下一场景、界面还没跟上时改旋钮，声音不能退回旧场景
+const race = await page.evaluate(async () => {
+  const { engine, store } = window.__garden;
+  engine.sceneQueue.push({ scene: 2, time: engine.time + 1 });
+  store.edit({ ...store.project, swing: 0.1 });
+  const s = engine.conductor.scene;
+  engine.sceneQueue = [];
+  return s;
+});
+ok('切场景前一刻改旋钮不会退回旧场景', race === 2, race);
+const far = await page.evaluate(async () => { const { engine } = window.__garden; const t = performance.now(); await engine.seek(998); return performance.now() - t; });
+ok('跳到最远的第 999 小节也不久等', far < 4000, `${far.toFixed(0)} 毫秒`);
+const halted = await page.evaluate(async () => {
+  const { engine } = window.__garden;
+  void engine.seek(2);
+  engine.stop();
+  await new Promise((r) => setTimeout(r, 400));
+  const quiet = !engine.playing;
+  await engine.start();
+  // 连续跳两次，以后一次为准
+  void engine.seek(2);
+  await engine.seek(6);
+  return [quiet, Math.floor(engine.position / 96) + 1].join();
+});
+ok('跳转途中能停下，连续跳转以最后一次为准', halted === 'true,7', halted);
+// 刚剪断连线就停下重放：淡出中的旧线要恰好清理一次，不能报错
+const tidy = errors.length;
+await page.evaluate(async () => {
+  const { engine, store } = window.__garden;
+  store.edit({ ...store.project, cables: store.project.cables.slice(1) });
+  await engine.seek(0);
+  store.undo();
+  await new Promise((r) => setTimeout(r, 200));
+});
+ok('剪线后立刻重放不报错', errors.length === tidy, errors.at(-1) ?? '');
+// 停止后立刻再录，是新的一段，不会被上一段的收尾带走
+const again = await page.evaluate(async () => {
+  const { engine } = window.__garden;
+  const real = engine.onRecorded;
+  const tapes = [];
+  engine.onRecorded = (_, s) => tapes.push(s);
+  await engine.record();
+  await new Promise((r) => setTimeout(r, 500));
+  engine.stop();
+  await engine.record();
+  await new Promise((r) => setTimeout(r, 1200));
+  const alive = engine.isRecording;
+  await engine.finishRecording();
+  engine.onRecorded = real;
+  return { alive, tapes };
+});
+ok('停止后马上再录，两段都完整', again.alive && again.tapes.length === 2 && again.tapes[1] > 0.8, again.tapes.map((x) => x.toFixed(2)).join());
+
+// 场景换噪声颜色时，旧声源应一直响到新声源接上：逐 2 毫秒看切换点附近有没有空洞
+const hole = await page.evaluate(async () => {
+  const { store, renderProject } = window.__garden;
+  const out = store.project.mods.find((m) => m.type === 'out');
+  const mods = [out, { id: 'noise1', type: 'noise', x: 0, y: 0, params: { color: 0, level: 60 } }];
+  const at = (color) => ({ bars: 1, params: { [out.id]: out.params, noise1: { color, level: 60 } } });
+  const b = await renderProject({ ...store.project, bpm: 120, swing: 0, mods, cables: [{ id: 'c1', from: 'noise1', fromPort: 'out', to: out.id, toPort: 'in' }], scenes: [at(0), at(1), null, null], scene: 0, arrange: true }, 2, 1);
+  const x = b.getChannelData(0), w = Math.round(b.sampleRate * 0.002);
+  let low = 1;
+  for (let i = Math.round(b.sampleRate * 1.95); i < b.sampleRate * 2.1; i += w) low = Math.min(low, Math.hypot(...x.subarray(i, i + w)) / Math.sqrt(w));
+  return low;
+});
+ok('切换噪声颜色时声音不断', hole > 0.005, hole.toFixed(4));
+
+// ── MIDI 绑定：取消与解除 ──
+const learn = async () => { await page.locator('.knob').first().click({ button: 'right', position: { x: 24, y: 5 } }); await page.waitForTimeout(100); };
+const toastText = () => page.locator('.toast').textContent();
+await learn();
+await page.keyboard.press('Escape');
+ok('Esc 取消绑定', (await toastText()) === '已取消绑定');
+await learn();
+await page.evaluate(() => window.__cc(0xb0, 50, 64));
+await learn();
+await page.keyboard.press('Delete');
+ok('Delete 解除绑定', (await toastText()) === '已解除 MIDI 绑定' && !Object.keys(JSON.parse(await page.evaluate(() => localStorage.getItem('shengwen.cc')))).includes('50'));
+
+await page.evaluate(() => { const g = window.__garden; const p = g.store.project; g.store.load({ ...p, mods: p.mods.filter((m) => m.type === 'out'), cables: [], scenes: [null, null, null, null], scene: null, arrange: false }); g.board.add('osc'); });
+
 // ── 无声提示与现场录音 ──
 await page.evaluate(() => window.__garden.engine.stop());
 await page.waitForTimeout(500);
 await page.keyboard.press('Escape');
 await page.keyboard.press(' ');
-ok('没接主输出时说明原因', (await page.locator('.toast').textContent()).includes('主输出'));
+ok('没接主输出时说明原因', (await toastText()).includes('主输出'), await toastText());
 await page.evaluate(() => { const g = window.__garden; g.engine.stop(); g.store.load(g.presets.find((p) => p.id === 'techno').make()); g.board.fit(); });
 await page.waitForTimeout(500);
 await page.keyboard.press('r');

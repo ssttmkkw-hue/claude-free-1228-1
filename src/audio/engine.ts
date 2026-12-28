@@ -1,7 +1,8 @@
 /** 实时引擎：前瞻调度、播放控制、静音与监听。 */
+import { Conductor } from '../core/arrange';
 import { Clock, TICKS_PER_BAR } from '../core/clock';
 import { Performer, type Emission } from '../core/performer';
-import { applyScene, sceneAtBar, type Project } from '../core/project';
+import { applyScene, type Project } from '../core/project';
 import { createMaster, Rack } from './rack';
 import { Recording } from './recording';
 import { loadWorklets } from './worklet';
@@ -46,7 +47,9 @@ export class Engine {
   private clock: Clock | null = null;
   private stopTicker: (() => void) | null = null;
   private nextTick = 0;
-  private scene: number | null = null;
+  private conductor: Conductor | null = null;
+  private startTick = 0;
+  private turn = 0;
   private queue: PlayedNote[] = [];
   private sceneQueue: { scene: number; time: number }[] = [];
   private starting: Promise<void> | null = null;
@@ -79,7 +82,7 @@ export class Engine {
   /** 当前听到的位置（tick），未播放时为 0 */
   get position(): number {
     if (!this.playing || !this.clock) return 0;
-    return Math.max(0, this.nextTick - (this.clock.timeOf(this.nextTick) - this.time) / this.clock.tickDuration);
+    return Math.max(this.startTick, this.nextTick - (this.clock.timeOf(this.nextTick) - this.time) / this.clock.tickDuration);
   }
 
   private async init(): Promise<AudioContext> {
@@ -101,25 +104,36 @@ export class Engine {
     return ctx;
   }
 
-  start(): Promise<void> {
+  /** 从第 bar 小节（从 0 数）开始播放。 */
+  start(bar = 0): Promise<void> {
     if (this.playing) return Promise.resolve();
-    return (this.starting ??= this.begin().finally(() => (this.starting = null)));
+    return (this.starting ??= this.begin(bar).finally(() => (this.starting = null)));
   }
 
-  private async begin(): Promise<void> {
+  private async begin(bar: number): Promise<void> {
     const ctx = await this.init();
     await ctx.resume();
-    // 每次播放都从第 0 步、全新的节点开始：同一种子听到的开头永远一样
+    // 每次播放都用全新的节点和演奏器：同一种子听到的开头永远一样
     this.rack?.dispose();
     this.rack = new Rack(ctx, this.master, this.project.seed, this.worklets);
+    this.conductor = new Conductor(this.project);
     this.performer = new Performer(this.project);
-    this.scene = null;
-    this.rack.sync(this.project, ctx.currentTime);
+    this.startTick = bar * TICKS_PER_BAR;
+    // 从中途开始时，先不出声地把前面演奏一遍：旋律会记住并变异乐句，跳过去就不是同一首了
+    for (let tick = 0; tick < this.startTick; tick++) {
+      const next = this.conductor.advance(tick);
+      if (next) this.performer.update(next);
+      this.performer.tick(tick);
+    }
+    this.conductor.advance(this.startTick);
+    this.performer.update(this.conductor.sounding);
+    this.rack.sync(this.conductor.sounding, ctx.currentTime);
     const t0 = ctx.currentTime + 0.12;
     this.clock = new Clock(t0, this.project.bpm, this.project.swing);
-    this.nextTick = 0;
+    this.clock.jump(this.startTick, t0);
+    this.nextTick = this.startTick;
     this.queue = [];
-    this.sceneQueue = [];
+    this.sceneQueue = this.conductor.scene === null ? [] : [{ scene: this.conductor.scene, time: ctx.currentTime }];
     this.master.gain.cancelScheduledValues(0);
     this.master.gain.setValueAtTime(0, ctx.currentTime);
     this.master.gain.linearRampToValueAtTime(1, t0);
@@ -132,15 +146,19 @@ export class Engine {
 
   stop(): void {
     if (!this.playing || !this.ctx) return;
+    this.turn++;
     this.playing = false;
     this.stopTicker?.();
     this.stopTicker = null;
     this.master.gain.cancelScheduledValues(0);
     this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
     const rack = this.rack;
+    // 先认领这一段录音：若马上又按了录音，那是新的一段，不能被这里收走
+    const rec = this.recording;
+    this.recording = null;
     setTimeout(async () => {
       // 等尾音淡出再收录音，文件结尾才不会咔嗒一声
-      await this.finishRecording();
+      if (rec) await this.deliverRecording(rec, false);
       if (this.rack !== rack || this.playing || this.starting) return;
       rack?.dispose();
       this.rack = null;
@@ -171,6 +189,9 @@ export class Engine {
     if (!rec) return;
     this.recording = null;
     this.onState();
+    await this.deliverRecording(rec, full);
+  }
+  private async deliverRecording(rec: Recording, full: boolean): Promise<void> {
     const wav = await rec.finish();
     this.onRecorded(wav, rec.seconds, full);
   }
@@ -189,21 +210,33 @@ export class Engine {
     this.project = p;
     if (!this.playing || !this.ctx) return;
     this.clock!.retime(this.nextTick, p.bpm, p.swing);
-    this.performer!.update(p);
-    this.rack!.sync(p, this.ctx.currentTime);
-    this.scene = p.scene;
+    // 下一个场景已提前排好、界面还没跟上时，别把声音拽回旧场景
+    const ahead = this.sceneQueue.at(-1)?.scene;
+    const now = p.arrange && ahead !== undefined && ahead !== p.scene && p.scenes[ahead] ? applyScene(p, ahead) : p;
+    const next = this.conductor!.replace(now, this.nextTick);
+    this.performer!.update(next);
+    this.rack!.sync(next, this.ctx.currentTime);
     this.applyMonitor();
   }
 
   /** 载入新工程：正在播放就从头重放。 */
   async load(p: Project): Promise<void> {
     this.project = p;
-    if (!this.playing) return;
-    this.playing = false;
+    if (this.playing) await this.seek(0);
+  }
+
+  /** 跳到第 bar 小节（从 0 数）；没在播放就从那里开始播放。 */
+  async seek(bar: number): Promise<void> {
+    if (!this.playing) return this.start(bar);
+    // 淡出期间仍算“播放中”，这样此时按停止才有效；连续跳转则只认最后一次
+    const turn = ++this.turn;
     this.stopTicker?.();
+    this.stopTicker = null;
     this.master.gain.setTargetAtTime(0, this.ctx!.currentTime, 0.02);
     await new Promise((r) => setTimeout(r, 90));
-    await this.start();
+    if (!this.playing || turn !== this.turn) return;
+    this.playing = false;
+    await this.start(bar);
   }
 
   /** 现场弹奏一个音，立刻发声。 */
@@ -223,12 +256,12 @@ export class Engine {
   }
 
   private pump(): void {
-    if (!this.playing || !this.ctx || this.ctx.state !== 'running') return;
+    if (!this.playing || !this.stopTicker || !this.ctx || this.ctx.state !== 'running') return;
     const clock = this.clock!;
     const now = this.ctx.currentTime;
     if (clock.timeOf(this.nextTick) < now - 0.25) clock.jump(this.nextTick, now + 0.03);
     for (const { tick, time } of clock.collect(this.nextTick, now + (document.hidden ? AHEAD_HIDDEN : AHEAD))) {
-      if (tick % TICKS_PER_BAR === 0) this.enterBar(tick / TICKS_PER_BAR, time);
+      this.advance(tick, time);
       this.deliver(this.performer!.tick(tick), time);
       this.nextTick = tick + 1;
     }
@@ -236,14 +269,15 @@ export class Engine {
     if (this.queue.length > 600) this.queue.splice(0, this.queue.length - 300);
   }
 
-  private enterBar(bar: number, time: number): void {
-    const next = sceneAtBar(this.project, bar);
-    if (next === null || next === this.scene) return;
-    this.scene = next;
-    this.project = applyScene(this.project, next);
-    this.performer!.update(this.project);
-    this.rack!.sync(this.project, time);
-    this.sceneQueue.push({ scene: next, time });
+  private advance(tick: number, time: number): void {
+    const conductor = this.conductor!;
+    const before = conductor.scene;
+    const next = conductor.advance(tick);
+    if (next) {
+      this.performer!.update(next);
+      this.rack!.sync(next, time);
+    }
+    if (conductor.scene !== null && conductor.scene !== before) this.sceneQueue.push({ scene: conductor.scene, time });
   }
 
   /** 取出已经响起的音符，供界面闪光。 */

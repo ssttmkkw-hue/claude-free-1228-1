@@ -23,6 +23,8 @@ export interface Cable {
 /** 场景只记住参数，不记住模块与连线：切换时是“同一座花园的另一个时辰”。 */
 export interface Scene {
   readonly bars: number;
+  /** 轮换到这里时，用几小节从上一个场景慢慢变过来；省略为立刻切换 */
+  readonly fade?: number;
   readonly params: Readonly<Record<string, Readonly<Params>>>;
 }
 export interface Project {
@@ -95,7 +97,7 @@ export function setParam(p: Project, id: string, key: string, value: ParamValue)
 function syncScene(p: Project): Project {
   if (p.scene === null) return p;
   const params = Object.fromEntries(p.mods.map((m) => [m.id, m.params]));
-  return { ...p, scenes: p.scenes.map((s, i) => (i === p.scene ? { bars: s?.bars ?? 8, params } : s)) };
+  return { ...p, scenes: p.scenes.map((s, i) => (i === p.scene ? { ...s, bars: s?.bars ?? 8, params } : s)) };
 }
 
 export const LABEL_MAX = 12;
@@ -289,19 +291,38 @@ export function setSceneBars(p: Project, index: number, bars: number): Project {
   return { ...p, scenes: p.scenes.map((s, i) => (i === index && s ? { ...s, bars } : s)) };
 }
 
+export function setSceneFade(p: Project, index: number, fade: number): Project {
+  return { ...p, scenes: p.scenes.map((s, i) => {
+    if (i !== index || !s) return s;
+    const { fade: _, ...rest } = s;
+    return fade > 0 ? { ...rest, fade } : rest;
+  }) };
+}
+
+export interface SceneSpan {
+  scene: number;
+  /** 已进入这个场景几小节 */
+  into: number;
+  /** 从哪个场景过来；曲子开头或只有一个场景时为 null */
+  prev: number | null;
+}
 /** 自动编排时，第 bar 小节处于哪个场景；没有可用场景时返回 null。 */
-export function sceneAtBar(p: Project, bar: number): number | null {
+export function sceneSpan(p: Project, bar: number): SceneSpan | null {
   if (!p.arrange) return null;
   const list = p.scenes.flatMap((s, i) => (s ? [{ i, bars: s.bars }] : []));
   const total = list.reduce((a, s) => a + s.bars, 0);
   if (!total) return null;
   let b = bar % total;
-  for (const s of list) {
-    if (b < s.bars) return s.i;
+  for (const [k, s] of list.entries()) {
+    if (b < s.bars) return { scene: s.i, into: b, prev: list.length < 2 || bar === b ? null : list.at(k - 1)!.i };
     b -= s.bars;
   }
   return null;
 }
+export const sceneAtBar = (p: Project, bar: number): number | null => sceneSpan(p, bar)?.scene ?? null;
+
+/** 一轮编排里，某个场景从第几小节开始（从 0 数） */
+export const sceneStart = (p: Project, index: number): number => p.scenes.slice(0, index).reduce((a, s) => a + (s?.bars ?? 0), 0);
 
 /** 编排一整轮的小节数；未开启编排则为 null。 */
 export function arrangementBars(p: Project): number | null {
@@ -354,7 +375,8 @@ export function parseProject(raw: unknown): Project {
       if (!isObj(s) || !isObj(s.params)) return null;
       const all = s.params;
       const params = Object.fromEntries(p.mods.map((m) => [m.id, isObj(all[m.id]) ? cleanAll(m.type, all[m.id]) : m.params]));
-      return { bars: Math.round(numIn(s.bars, 1, 64, 8)), params };
+      const fade = Math.round(numIn(s.fade, 0, 64, 0));
+      return { bars: Math.round(numIn(s.bars, 1, 64, 8)), ...(fade && { fade }), params };
     });
     const cur = raw.scene;
     p = { ...p, scenes, scene: typeof cur === 'number' && scenes[cur] ? cur : null };

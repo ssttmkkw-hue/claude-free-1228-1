@@ -64,7 +64,9 @@ input[type='range'] { padding: 0; min-height: 0; border: 0; background: none; ac
 .rec[aria-pressed='true'] { background: #5a2f27; border-color: var(--cv); }
 .rec[aria-pressed='true'] .rec-dot { border-radius: 2px; animation: breathe-dot 1.2s ease-in-out infinite; }
 @keyframes breathe-dot { 50% { opacity: .35; } }
-.place { min-width: 44px; text-align: center; color: var(--muted); }
+.place { min-width: 56px; padding: 0 6px; background: none; border-color: transparent; color: var(--muted); }
+.place:hover { border-color: var(--line); color: var(--text); }
+.place-input { width: 64px; text-align: center; }
 .project-name { width: 190px; background: none; border-color: transparent; font-family: var(--serif); font-size: 16px; }
 .project-name:hover { border-color: var(--line); }
 .group { display: flex; gap: 4px; }
@@ -90,6 +92,14 @@ input[type='range'] { padding: 0; min-height: 0; border: 0; background: none; ac
 .palette button { justify-content: flex-start; background: none; border-color: transparent; padding: 0 6px; min-height: 34px; gap: 8px; touch-action: manipulation; }
 .palette button:hover { background: var(--card-2); }
 .palette .flower { width: 20px; height: 20px; }
+.palette .snip { display: flex; }
+.palette .snip button { min-width: 0; }
+.palette .snip button:first-child { flex: 1; }
+.palette .snip button:first-child span { overflow: hidden; text-overflow: ellipsis; }
+.palette .snip button:first-child .icon { color: var(--fx); }
+.palette .snip button:last-child { opacity: 0; color: var(--muted); }
+.palette .snip:hover button:last-child, .palette .snip button:last-child:focus-visible, .palette .snip .sure { opacity: 1; }
+.palette .snip .sure { color: var(--cv); font-size: 12px; }
 .palette-toggle { display: none; }
 .ghost { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--hue); }
 
@@ -249,6 +259,7 @@ dialog h3 { font-size: 15px; margin-bottom: 8px; }
 .slots small, .slots .empty { color: var(--muted); }
 dialog section + section { border-top: 1px solid var(--line); padding-top: 14px; }
 dialog section .note { margin-top: 8px; }
+.backup { margin-top: 10px; }
 dialog section > input { width: 100%; margin-top: 10px; }
 progress { width: 100%; margin-top: 10px; accent-color: var(--audio); }
 .legend { display: grid; gap: 6px; }
@@ -281,6 +292,9 @@ progress { width: 100%; margin-top: 10px; accent-color: var(--audio); }
   .rules > * { flex: none; }
   .project-name { display: none; }
   .play, .mute { min-width: 0; }
+  /* 顶栏横向滑动时，播放键始终在手边 */
+  .play { position: sticky; left: 0; z-index: 1; }
+  .palette .snip button:last-child { opacity: 1; }
   .palette { position: absolute; left: 0; right: 0; bottom: 0; z-index: 40; width: auto; max-height: 62%; border: 0; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; transform: translateY(100%); visibility: hidden; transition: transform .2s, visibility .2s; }
   .palette-open .palette { transform: none; visibility: visible; }
   .palette-group { grid-template-columns: 1fr 1fr; }

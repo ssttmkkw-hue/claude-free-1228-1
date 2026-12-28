@@ -1,9 +1,10 @@
 /** 画布：模块卡片、藤蔓连线，以及平移、缩放、选择、接线等全部手势。 */
 import type { Engine, PlayedNote } from '../audio/engine';
 import { GEO, knobCols, MODULES, moduleSize, mustDef, portOffset, selectCols, type ModuleDef, type ParamValue, type Signal } from '../core/modules';
-import { addMod, compatible, connect, connectError, copyMods, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, parseProject, pasteMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Mod, type Project } from '../core/project';
+import { addMod, compatible, connect, connectError, copyMods, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, pasteMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Clip, type Mod, type Project } from '../core/project';
 import { clamp, flower, h, icon, s, toast } from './dom';
 import { createKnob, type Knob } from './knob';
+import { parseClip } from './storage';
 import type { Store } from './store';
 import { createViz, type Viz } from './viz';
 
@@ -395,34 +396,37 @@ export class Board {
     this.store.edit(project);
     this.setSelection(ids);
   }
+  copyClip(): Clip {
+    return copyMods(this.store.project, this.selected);
+  }
   /** 所选模块的文字形式，可贴到另一个标签页，也可以发给别人 */
   copyText(): string | null {
-    const clip = copyMods(this.store.project, this.selected);
+    const clip = this.copyClip();
     return clip.mods.length ? JSON.stringify(clip) : null;
   }
-  private pasted = 0;
   /** 把 copyText 的结果种到视野中央；不是声纹花园的内容就返回 false */
   pasteText(text: string): boolean {
-    let clip;
     try {
-      const p = parseProject(JSON.parse(text));
-      clip = copyMods(p, p.mods.map((m) => m.id));
+      return this.plant(parseClip(JSON.parse(text)));
     } catch {
       return false;
     }
+  }
+  /** 把一组模块种到视野中央并选中 */
+  plant(clip: Clip): boolean {
     if (!clip.mods.length) return false;
     const box = clip.mods.map((m) => ({ x: m.x, y: m.y, ...moduleSize(m.type) }));
-    const mid = (lo: number[], hi: number[]) => (Math.min(...lo) + Math.max(...hi)) / 2;
+    const x0 = Math.min(...box.map((b) => b.x)), y0 = Math.min(...box.map((b) => b.y));
+    const size = { w: Math.max(...box.map((b) => b.x + b.w)) - x0, h: Math.max(...box.map((b) => b.y + b.h)) - y0 };
     const v = this.visible();
-    // 连贴几次时错开一点，免得完全叠住
-    const nudge = (this.pasted++ % 6) * 28;
-    const dx = (v.x0 + v.x1) / 2 - mid(box.map((b) => b.x), box.map((b) => b.x + b.w)) + nudge;
-    const dy = (v.y0 + v.y1) / 2 - mid(box.map((b) => b.y), box.map((b) => b.y + b.h)) + nudge;
-    const { project, ids } = pasteMods(this.store.project, clip, dx, dy);
+    // 整组找一块空地，别压住已有的模块
+    const spot = this.freeSpot((v.x0 + v.x1 - size.w) / 2, (v.y0 + v.y1 - size.h) / 2, size);
+    const { project, ids } = pasteMods(this.store.project, clip, spot.x - x0, spot.y - y0);
     if (ids.length < clip.mods.length) toast('模块太多了，没能全部贴上');
     if (!ids.length) return true;
     this.store.edit(project);
     this.setSelection(ids);
+    this.reveal(spot, size);
     return true;
   }
   cancel(): void {
@@ -447,9 +451,13 @@ export class Board {
     }
     this.store.edit(added.project);
     this.setSelection([added.id]);
+    this.reveal({ x, y }, size);
+    return added.id;
+  }
+  /** 新种下的东西若不在视野里，就退远一些看到全部 */
+  private reveal({ x, y }: { x: number; y: number }, size: { w: number; h: number }): void {
     const { x0, y0, x1, y1 } = this.visible();
     if (x < x0 || y < y0 || x + size.w > x1 || y + size.h > y1) this.fit(this.view.k);
-    return added.id;
   }
   /** 当前视野在画布坐标里的范围（让开底部的引导卡片） */
   private visible(): { x0: number; y0: number; x1: number; y1: number } {
