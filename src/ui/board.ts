@@ -1,7 +1,8 @@
 /** 画布：模块卡片、藤蔓连线，以及平移、缩放、选择、接线等全部手势。 */
 import type { Engine, PlayedNote } from '../audio/engine';
 import { GEO, knobCols, MODULES, moduleSize, mustDef, portOffset, selectCols, type ModuleDef, type ParamValue, type Signal } from '../core/modules';
-import { addMod, compatible, connect, connectError, copyMods, disconnect, duplicateMods, findMod, findPort, LABEL_MAX, modName, moveMods, pasteMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Clip, type Mod, type Project } from '../core/project';
+import { canFreeze, freezeMod, freezeParams } from '../core/freeze';
+import { addMod, compatible, connect, connectError, copyMods, disconnect, duplicateMods, findMod, findPort, insertable, insertMod, LABEL_MAX, modName, moveMods, pasteMods, removeMods, renameMod, setParam, toggleMute, type Cable, type Clip, type Mod, type Project } from '../core/project';
 import { clamp, flower, h, icon, s, toast } from './dom';
 import { createKnob, type Knob } from './knob';
 import { parseClip } from './storage';
@@ -28,6 +29,7 @@ interface CableView {
   paths: SVGPathElement[];
   glow: SVGPathElement;
   cut: SVGGElement;
+  plus: SVGGElement;
   shown: number;
 }
 export interface PortRef {
@@ -37,7 +39,7 @@ export interface PortRef {
 }
 
 export interface BoardHooks {
-  playKey(modId: string, degree: number): void;
+  pressKey(modId: string, degree: number): () => void;
   connectMidi(): void;
   learn(modId: string, param: string, name: string): void;
   selection(ids: string[]): void;
@@ -73,7 +75,7 @@ export class Board {
     // 草稿线画在卡片之上，拖到卡片上方也看得见
     this.world.append(s('svg', { class: 'cables over' }, this.draft));
     this.marquee = h('div', { class: 'marquee', hidden: true });
-    this.menu = h('div', { class: 'quick', hidden: true, role: 'menu' });
+    this.menu = h('div', { class: 'quick', hidden: true, role: 'dialog', 'aria-label': '选择模块' });
     this.el = h('main', { class: 'board', 'aria-label': '模块画布' }, this.world, this.marquee, this.menu);
     this.bindCanvas();
     store.subscribe((p, why) => {
@@ -226,7 +228,7 @@ export class Board {
     const viz = createViz(m.type, {
       set: (key, value, gesture) => this.set(m.id, key, value, gesture),
       end,
-      playKey: (deg) => this.hooks.playKey(m.id, deg),
+      pressKey: (deg) => this.hooks.pressKey(m.id, deg),
       connectMidi: () => this.hooks.connectMidi(),
       cells: () => this.engine.cellsOf(m.id),
     });
@@ -303,9 +305,17 @@ export class Board {
     const line = s('path', { class: 'line' });
     const hit = s('path', { class: 'hit' });
     const cut = s('g', { class: 'cut', role: 'button', 'aria-label': '剪断连线' }, s('circle', { r: 11 }), s('path', { d: 'M-4,-4L4,4M4,-4L-4,4' }));
-    const g = s('g', { class: `cable sig-${signal}` }, glow, line, hit, cut);
+    const plus = s('g', { class: 'cut plus', role: 'button', 'aria-label': '在这根线中间插入模块' }, s('title', {}, '在中间插入模块'), s('circle', { r: 11 }), s('path', { d: 'M-5,0H5M0,-5V5' }));
+    const g = s('g', { class: `cable sig-${signal}`, 'data-id': c.id }, glow, line, hit, cut, plus);
+    // 按钮长在碰到线的地方：线的中点可能正好被卡片盖住
+    const bring = (e: PointerEvent) => {
+      const w = this.toWorld(e.clientX, e.clientY);
+      this.placeButtons(this.cables.get(c.id)!, w.x, w.y - 20);
+    };
+    g.addEventListener('pointerenter', bring);
     hit.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      bring(e);
       this.clearSelection();
       this.selectedCable = c.id;
       g.classList.add('sel');
@@ -314,8 +324,10 @@ export class Board {
       e.stopPropagation();
       this.store.edit(disconnect(this.store.project, c.id));
     });
+    plus.addEventListener('pointerdown', (e) => e.stopPropagation());
+    plus.addEventListener('click', (e) => this.openInsert(e.clientX, e.clientY, c));
     this.cableLayer.append(g);
-    return { cable: c, g, paths: [glow, line, hit], glow, cut, shown: -1 };
+    return { cable: c, g, paths: [glow, line, hit], glow, cut, plus, shown: -1 };
   }
   private placeCable(v: CableView): void {
     const { cable: c } = v;
@@ -325,7 +337,16 @@ export class Board {
     const d = curvePath(a.x, a.y, b.x, b.y);
     if (v.paths[0].getAttribute('d') === d) return;
     for (const p of v.paths) p.setAttribute('d', d);
-    v.cut.setAttribute('transform', `translate(${(a.x + b.x) / 2},${(a.y + b.y) / 2 + Math.min(20, Math.abs(b.x - a.x) * 0.045)})`);
+    const mid = this.cableMiddle(a, b);
+    this.placeButtons(v, mid.x, mid.y);
+  }
+  private placeButtons(v: CableView, x: number, y: number): void {
+    v.cut.setAttribute('transform', `translate(${x - 12},${y})`);
+    v.plus.setAttribute('transform', `translate(${x + 12},${y})`);
+  }
+
+  private cableMiddle(a: { x: number; y: number }, b: { x: number; y: number }): { x: number; y: number } {
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + Math.min(20, Math.abs(b.x - a.x) * 0.045) };
   }
 
   // ── 逐帧动画 ──
@@ -392,9 +413,40 @@ export class Board {
   }
   duplicateSelection(): void {
     const { project, ids } = duplicateMods(this.store.project, this.selection);
+    const want = this.copyClip().mods.length;
+    if (ids.length < want) toast('模块太多了，没能全部复制');
+    else if (!want && this.selected.size) toast('主输出只能有一个，不能复制');
     if (!ids.length) return;
     this.store.edit(project);
     this.setSelection(ids);
+  }
+  /** 用方向键挪动所选模块；没有选中模块时返回 false */
+  nudge(dx: number, dy: number): boolean {
+    const mods = this.selection.flatMap((id) => findMod(this.store.project, id) ?? []);
+    if (!mods.length) return false;
+    this.store.edit(moveMods(this.store.project, new Map(mods.map((m) => [m.id, { x: m.x + dx, y: m.y + dy }]))), 'nudge');
+    return true;
+  }
+  /** 所选的是不是一个能定格的音符模块；是则返回它的编号 */
+  get freezable(): string | null {
+    const m = this.selected.size === 1 ? findMod(this.store.project, this.selection[0]) : undefined;
+    return m && canFreeze(m.type) ? m.id : null;
+  }
+  /** 把所选模块刚才响过的 16 步变成一块画布旋律 */
+  freeze(): void {
+    const id = this.freezable;
+    const p = this.store.project;
+    const params = id && freezeParams(p, id, this.engine.heard(id));
+    if (!id || !params) return toast('还没听到它的音符。先播放一会儿，遇到喜欢的再按“定格”');
+    const m = findMod(p, id)!;
+    const size = moduleSize('draw');
+    const at = this.freeSpot(m.x, m.y + moduleSize(m.type).h + 24, size);
+    const done = freezeMod(p, id, params, at.x, at.y);
+    if (!done) return toast('模块太多了，先删掉几个吧');
+    this.store.edit(done.project);
+    this.setSelection([done.id]);
+    this.reveal(at, size);
+    toast(m.type === 'keys' ? '刚才弹的已变成循环图案，可以接着往上弹' : '已定格刚才的 16 步，从这里起由它演奏。原来的模块还留着');
   }
   copyClip(): Clip {
     return copyMods(this.store.project, this.selected);
@@ -644,33 +696,85 @@ export class Board {
   private openMenu(cx: number, cy: number, from: PortRef | null): void {
     const signal = from && this.signalOf(from);
     const fits = MODULES.filter((d) => d.type !== 'out' && (!from || (from.side === 'out' ? d.inputs : d.outputs).some((x) => compatible(x.signal, signal!))));
+    this.showMenu(cx, cy, from ? '接到新的…' : '在这里种下…', fits, (d) => {
+      const w = this.toWorld(cx, cy);
+      const ports = from?.side === 'out' ? d.inputs : d.outputs;
+      const pt = from && (ports.find((x) => x.signal === signal) ?? ports.find((x) => compatible(x.signal, signal!))!);
+      const o = pt ? portOffset(d.type, from!.side === 'out' ? 'in' : 'out', pt.id) : { x: 0, y: 0 };
+      const added = addMod(this.store.project, d.type, w.x - o.x, w.y - o.y);
+      if (!added) return toast('模块太多了，先删掉几个吧');
+      let p = added.project;
+      if (from && pt) p = from.side === 'out' ? connect(p, from.mod, from.port, added.id, pt.id).project : connect(p, added.id, pt.id, from.mod, from.port).project;
+      this.store.edit(p);
+      this.setSelection([added.id]);
+    });
+  }
+  /** 点了线上的加号：列出能插进中间的模块 */
+  private openInsert(cx: number, cy: number, c: Cable): void {
+    this.showMenu(cx, cy, '在中间插入…', insertable(this.store.project, c), (d) => {
+      const a = this.portPosition({ mod: c.from, port: c.fromPort, side: 'out' });
+      const b = this.portPosition({ mod: c.to, port: c.toPort, side: 'in' });
+      if (!a || !b) return;
+      const size = moduleSize(d.type);
+      const mid = this.cableMiddle(a, b);
+      const at = this.freeSpot(mid.x - size.w / 2, mid.y - size.h / 2, size);
+      const done = insertMod(this.store.project, c.id, d.type, at.x, at.y);
+      if (!done) return toast('模块或连线太多了，先删掉几个吧');
+      this.store.edit(done.project);
+      this.setSelection([done.id]);
+      this.reveal(at, size);
+    });
+  }
+  /** 就地弹出模块清单：可以打字筛选，方向键挑选，回车种下 */
+  private showMenu(cx: number, cy: number, title: string, fits: readonly ModuleDef[], choose: (d: ModuleDef) => void): void {
     const b = this.el.getBoundingClientRect();
-    this.menu.replaceChildren(
-      h('p', {}, from ? '接到新的…' : '在这里种下…'),
-      ...fits.map((d) => {
-        const item = h('button', { type: 'button', role: 'menuitem', title: d.hint, class: CATEGORY_CLASS[d.category] }, flower(d.petals, ''), d.name);
-        item.addEventListener('click', () => {
-          this.closeMenu();
-          const w = this.toWorld(cx, cy);
-          const ports = from?.side === 'out' ? d.inputs : d.outputs;
-          const pt = from && (ports.find((x) => x.signal === signal) ?? ports.find((x) => compatible(x.signal, signal!))!);
-          const o = pt ? portOffset(d.type, from!.side === 'out' ? 'in' : 'out', pt.id) : { x: 0, y: 0 };
-          const added = addMod(this.store.project, d.type, w.x - o.x, w.y - o.y);
-          if (!added) return toast('模块太多了，先删掉几个吧');
-          let p = added.project;
-          if (from && pt) p = from.side === 'out' ? connect(p, from.mod, from.port, added.id, pt.id).project : connect(p, added.id, pt.id, from.mod, from.port).project;
-          this.store.edit(p);
-          this.setSelection([added.id]);
-        });
-        return item;
-      }),
-    );
+    const items = fits.map((d) => {
+      const el = h('button', { type: 'button', title: d.hint, class: CATEGORY_CLASS[d.category] }, flower(d.petals, ''), d.name);
+      el.addEventListener('click', () => {
+        this.closeMenu();
+        choose(d);
+      });
+      return { el, text: `${d.name} ${d.type} ${d.category}`.toLowerCase() };
+    });
+    const none = h('p', { hidden: true }, '没有这样的模块');
+    const find = h('input', { type: 'text', placeholder: '打字筛选', 'aria-label': '筛选模块', spellcheck: 'false', hidden: items.length < 8 });
+    const shown = () => items.filter((x) => !x.el.hidden).map((x) => x.el);
+    find.addEventListener('input', () => {
+      const q = find.value.trim().toLowerCase();
+      for (const x of items) x.el.hidden = !x.text.includes(q);
+      none.hidden = shown().length > 0;
+    });
+    this.menu.onkeydown = (e) => {
+      const typing = e.target === find;
+      const step = { ArrowDown: 2, ArrowUp: -2, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (e.isComposing) return;
+      if (e.key === 'Escape') this.closeMenu();
+      else if (e.key === 'Enter' && typing) shown()[0]?.click();
+      else if (step && !(typing && e.key !== 'ArrowDown')) {
+        const list = shown();
+        const next = typing ? 0 : list.indexOf(e.target as HTMLButtonElement) + step;
+        if (next < 0 && !find.hidden) find.focus();
+        else list[clamp(next, 0, list.length - 1)]?.focus();
+      } else {
+        // 停在按钮上直接打字，也算筛选
+        if (!typing && !find.hidden && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Backspace' || (e.key.length === 1 && e.key !== ' '))) {
+          find.focus();
+          e.stopPropagation();
+        }
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    this.menu.replaceChildren(h('p', {}, title), find, ...items.map((x) => x.el), none);
     this.menu.hidden = false;
     this.menu.style.left = `${clamp(cx - b.left, 8, Math.max(8, b.width - this.menu.offsetWidth - 8))}px`;
     this.menu.style.top = `${clamp(cy - b.top, 8, Math.max(8, b.height - this.menu.offsetHeight - 8))}px`;
-    this.menu.querySelector('button')?.focus({ preventScroll: true });
+    // 触屏上聚焦输入框会弹出软键盘，把清单挡住
+    (find.hidden || !matchMedia('(hover: hover)').matches ? items[0]?.el : find)?.focus({ preventScroll: true });
   }
   private closeMenu(): void {
+    if (this.menu.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     this.menu.hidden = true;
   }
 

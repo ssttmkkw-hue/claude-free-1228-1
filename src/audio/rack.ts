@@ -146,6 +146,11 @@ export class Rack {
     for (const id of this.noteWires.get(e.from) ?? []) this.slots.get(id)?.inst.note?.(e, time, seconds);
   }
 
+  /** 松开一个现场按住的键。 */
+  release(press: number, time: number): void {
+    for (const s of this.slots.values()) s.inst.release?.(press, time);
+  }
+
   /** 模块输出此刻的强度（有效值）。 */
   level(id: string): number {
     const tap = this.slots.get(id)?.tap;

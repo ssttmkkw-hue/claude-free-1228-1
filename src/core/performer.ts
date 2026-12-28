@@ -19,6 +19,8 @@ export interface Emission {
   dur: number;
   /** 发声步的序号，供界面显示播放位置 */
   step: number;
+  /** 现场按住的键的编号；松手时凭它收音。音序器发出的没有 */
+  press?: number;
 }
 
 interface State {
@@ -26,11 +28,11 @@ interface State {
   deg: number;
   memory: (number | null)[];
   cells: number[];
-  held: number[];
-  heldUntil: number;
+  /** 琶音器手里握着的音 */
+  held: { note: number; until: number; press?: number }[];
   arpIndex: number;
 }
-const newState = (): State => ({ deg: 0, memory: [], cells: [], held: [], heldUntil: -1, arpIndex: 0 });
+const newState = (): State => ({ deg: 0, memory: [], cells: [], held: [], arpIndex: 0 });
 
 const isNoteModule = (type: string) => mustDef(type).outputs.some((o) => o.signal === 'note');
 
@@ -76,6 +78,11 @@ export class Performer {
     return s;
   }
 
+  /** 松开一个键：琶音器不再弹它 */
+  release(press: number): void {
+    for (const s of this.states.values()) if (s.held.length) s.held = s.held.filter((x) => x.press !== press);
+  }
+
   /** 供界面显示元胞自动机当前一代 */
   cellsOf(id: string): readonly number[] {
     return this.states.get(id)?.cells ?? [];
@@ -113,10 +120,13 @@ export class Performer {
     const ticks = RATES[n('rate')].ticks;
     const st = this.state(m.id);
     if (m.type === 'arp') {
-      for (const e of input) {
-        st.held = e.notes;
-        st.heldUntil = tick + e.dur;
-        st.arpIndex = 0;
+      if (input.length) {
+        const fresh = input.flatMap((e) => e.notes.map((note) => ({ note, until: tick + e.dur, press: e.press })));
+        // 新和弦换下旧和弦；手按着的键则要等松开
+        const byHand = input.every((e) => e.press !== undefined);
+        const kept = st.held.filter((x) => tick < x.until && (byHand || x.press !== undefined));
+        if (!kept.length) st.arpIndex = 0;
+        st.held = [...kept, ...fresh];
       }
     }
     if (tick % ticks !== 0) return [];
@@ -216,8 +226,9 @@ export class Performer {
         return emit(notes, velocity(i % 4 === 0), n('gate'));
       }
       case 'arp': {
-        if (!st.held.length || tick >= st.heldUntil) return [];
-        const pool = Array.from({ length: n('octaves') }, (_, o) => st.held.map((x) => x + 12 * o)).flat().sort((a, b) => a - b);
+        const chord = [...new Set(st.held.filter((x) => tick < x.until).map((x) => x.note))];
+        if (!chord.length) return [];
+        const pool = Array.from({ length: n('octaves') }, (_, o) => chord.map((x) => x + 12 * o)).flat().sort((a, b) => a - b);
         const len = pool.length;
         const k = st.arpIndex++;
         let i = k % len;

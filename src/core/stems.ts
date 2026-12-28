@@ -22,11 +22,14 @@ function heard(p: Project, isSound: (c: Cable) => boolean): Set<string> {
   return seen;
 }
 
+const soundIn = (p: Project) => (c: Cable) => findPort(findMod(p, c.to)!.type, 'in', c.toPort)!.signal === 'audio';
+/** 包络和 LFO 也能直接当声音用 */
+const isSource = (type: string) => ['声源', '调制'].includes(mustDef(type).category);
+
 export function splitStems(p: Project): Stem[] {
-  const isSound = (c: Cable) => findPort(findMod(p, c.to)!.type, 'in', c.toPort)!.signal === 'audio';
+  const isSound = soundIn(p);
   const live = heard(p, isSound);
-  // 包络和 LFO 也能直接当声音用
-  const sources = p.mods.filter((m) => live.has(m.id) && ['声源', '调制'].includes(mustDef(m.type).category));
+  const sources = p.mods.filter((m) => live.has(m.id) && isSource(m.type));
   const ids = new Set(sources.map((m) => m.id));
   return sources.map((s, i) => {
     // 只剪别的声源通往主输出的声音线；它们若还在调制这个声源，那些线照旧
@@ -40,4 +43,27 @@ export function splitStems(p: Project): Stem[] {
       project: { ...p, mods: p.mods.filter((m) => need.has(m.id)), cables: cables.filter((c) => need.has(c.from) && need.has(c.to)) },
     };
   });
+}
+
+/**
+ * 独听：只留下与所选模块有关的声源，其余的暂时不送往主输出。
+ * 选音序器或调制，听的是它驱动的声音；选效果，听的是流经它的声音。没有可听的则返回 null。
+ */
+export function soloView(p: Project, ids: readonly string[]): Project | null {
+  const isSound = soundIn(p);
+  const live = heard(p, isSound);
+  const keep = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (id: string): void => {
+    const m = findMod(p, id);
+    if (!m || m.muted || seen.has(id)) return;
+    seen.add(id);
+    const source = isSource(m.type) && live.has(id);
+    if (source) keep.add(id);
+    else if (['音序', '调制', '声源'].includes(mustDef(m.type).category)) p.cables.forEach((c) => c.from === id && !isSound(c) && visit(c.to));
+    else if (live.has(id)) p.cables.forEach((c) => c.to === id && isSound(c) && live.has(c.from) && visit(c.from));
+  };
+  ids.forEach(visit);
+  if (!keep.size) return null;
+  return { ...p, cables: p.cables.filter((c) => !(live.has(c.from) && !keep.has(c.from) && isSource(findMod(p, c.from)!.type) && live.has(c.to) && isSound(c))) };
 }

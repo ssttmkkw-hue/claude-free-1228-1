@@ -15,7 +15,8 @@ export interface Viz {
 export interface VizHost {
   set(key: string, value: ParamValue, gesture: string): void;
   end(): void;
-  playKey(degree: number): void;
+  /** 按下第几个琴键，返回松手函数 */
+  pressKey(degree: number): () => void;
   connectMidi(): void;
   cells(): readonly number[];
 }
@@ -108,6 +109,8 @@ function probViz(host: VizHost): Viz {
     e.stopPropagation();
     draw();
   });
+  // 按住连改算一步，松手后另起一步
+  el.addEventListener('keyup', () => host.end());
   el.addEventListener('blur', () => { cursor = -1; draw(); });
   return {
     el,
@@ -357,8 +360,21 @@ function keysViz(host: VizHost): Viz {
   const row = h('div', { class: 'keys-row' });
   for (let i = 0; i < 9; i++) {
     const key = h('button', { type: 'button', 'aria-label': `弹奏第 ${i + 1} 个音` }, 'ASDFGHJKL'[i]);
-    key.addEventListener('pointerdown', (e) => { e.stopPropagation(); host.playKey(i); });
-    key.addEventListener('click', (e) => { if (e.detail === 0) host.playKey(i); });
+    key.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.button !== 0) return;
+      const lift = host.pressKey(i);
+      const up = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        lift();
+      };
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+    });
+    // 键盘聚焦后按回车：没有“松手”，响一下就好
+    key.addEventListener('click', (e) => { if (e.detail === 0) host.pressKey(i)(); });
     row.append(key);
   }
   const midi = h('button', { type: 'button', class: 'keys-midi' }, '连接 MIDI 键盘');

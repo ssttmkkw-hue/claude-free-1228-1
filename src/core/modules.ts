@@ -180,13 +180,13 @@ export const MODULES: readonly ModuleDef[] = [
   },
   {
     type: 'keys', name: '键盘输入', category: '音序', petals: 7, extra: 62,
-    hint: '用电脑键盘 A–L、屏幕琴键或 MIDI 键盘弹奏，自动贴合当前音阶。',
+    hint: '用电脑键盘 A–L、屏幕琴键或 MIDI 键盘弹奏，自动贴合当前音阶。按住多久就响多久，“时值”是最短长度。',
     inputs: [], outputs: [NOTE_OUT],
     params: [int('oct', '八度', -3, 3, 0), knob('gate', '时值', 0.05, 3, 0.35, { unit: 's' })],
   },
   {
     type: 'arp', name: '琶音器', category: '音序', petals: 6,
-    hint: '接住送来的和弦，把它拆成一个个音依次弹出。',
+    hint: '接住送来的和弦，把它拆成一个个音依次弹出。接键盘时，按住几个键就轮流弹这几个音。',
     inputs: [NOTE_IN], outputs: [NOTE_OUT],
     params: [
       rate(2), pick('mode', '走向', ['上行', '下行', '往返', '随机'], 0),

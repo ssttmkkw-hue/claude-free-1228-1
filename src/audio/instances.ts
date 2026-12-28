@@ -24,6 +24,8 @@ export interface Instance {
   out: GainNode;
   update(u: Update): void;
   note?(e: Emission, time: number, seconds: number): void;
+  /** 松开现场按住的键；会自己衰减的声音（拨弦、铃、鼓）不必理会 */
+  release?(press: number, time: number): void;
   dispose(): void;
 }
 
@@ -113,6 +115,59 @@ function retire(src: AudioScheduledSourceNode, time: number) {
   src.stop(time);
 }
 
+/**
+ * 波形、滤波类型、混响形状没有时间参数，一设就生效；而场景切换是提前排好的（后台时提前两秒多）。
+ * 借一个无声的声源准点结束来报时，到点再换。首次设置和手动改动立刻生效。
+ */
+function switcher(ctx: BaseAudioContext) {
+  let pending: ConstantSourceNode | null = null;
+  const cancel = () => {
+    const old = pending;
+    pending = null;
+    old?.stop();
+  };
+  return {
+    at(time: number, fn: () => void) {
+      cancel();
+      if (!(ctx instanceof AudioContext) || time - ctx.currentTime < 0.02) return fn();
+      const timer = ctx.createConstantSource();
+      const quiet = gain(ctx, 0);
+      timer.connect(quiet).connect(ctx.destination);
+      timer.onended = () => {
+        timer.disconnect();
+        quiet.disconnect();
+        if (pending !== timer) return;
+        pending = null;
+        fn();
+      };
+      timer.start();
+      timer.stop(time);
+      pending = timer;
+    },
+    cancel,
+  };
+}
+
+/** 单声部声源同时按着几个键时：唱最后按下的；松开它就回到还按着的那个，全松开才收声。 */
+function handStack() {
+  let current: Emission | null = null;
+  let down: Emission[] = [];
+  return {
+    play(e: Emission) {
+      current = e;
+      if (e.press !== undefined) down.push(e);
+    },
+    /** 返回 'stop' 表示该收声，返回音符表示该回到它，null 表示不用动 */
+    lift(press: number): Emission | 'stop' | null {
+      if (!down.some((e) => e.press === press)) return null;
+      down = down.filter((e) => e.press !== press);
+      if (current?.press !== press) return null;
+      current = down.at(-1) ?? null;
+      return current ?? 'stop';
+    },
+  };
+}
+
 const WAVES: OscillatorType[] = ['sine', 'triangle', 'sawtooth', 'square'];
 /** 各波形响度差别很大，先拉到相近的水平 */
 const WAVE_GAIN = [0.5, 0.52, 0.24, 0.2];
@@ -131,13 +186,25 @@ const osc: Factory = ({ ctx }) => {
   let held: boolean | null = null;
   let last: Update;
   let midi: number | null = null;
+  let wave: OscillatorType | null = null;
+  const swap = switcher(ctx);
+  const hands = handStack();
+  const tune = (e: Emission, time: number) => {
+    midi = e.notes[(num(last, 'voice') - 1) % e.notes.length] + num(last, 'oct') * 12;
+    const glide = num(last, 'glide');
+    if (glide > 0.005) node.frequency.setTargetAtTime(midiToFreq(midi), time, glide / 3);
+    else node.frequency.setValueAtTime(midiToFreq(midi), time);
+  };
   return {
     inputs: { fm },
     out,
     update(u) {
       last = u;
       const type = WAVES[num(u, 'wave')];
-      if (node.type !== type) node.type = type;
+      if (wave !== type) {
+        wave = type;
+        swap.at(u.time, () => (node.type = type));
+      }
       m.move(tone.gain, (num(u, 'level') / 100) * WAVE_GAIN[num(u, 'wave')], u.time);
       m.move(fm.gain, num(u, 'fmDepth') * 100, u.time);
       m.move(node.detune, num(u, 'detune'), u.time);
@@ -153,13 +220,19 @@ const osc: Factory = ({ ctx }) => {
       m.done();
     },
     note(e, time, seconds) {
-      midi = e.notes[(num(last, 'voice') - 1) % e.notes.length] + num(last, 'oct') * 12;
-      const glide = num(last, 'glide');
-      if (glide > 0.005) node.frequency.setTargetAtTime(midiToFreq(midi), time, glide / 3);
-      else node.frequency.setValueAtTime(midiToFreq(midi), time);
+      tune(e, time);
+      hands.play(e);
       if (!held) tracker.trigger(gate.gain, time, seconds, e.vel, { a: 0.006, d: 0.15, s: 0.8, r: num(last, 'release') });
     },
-    dispose: () => stopAll([node]),
+    release(press, time) {
+      const next = hands.lift(press);
+      if (next === 'stop') tracker.release(gate.gain, time);
+      else if (next) tune(next, time);
+    },
+    dispose() {
+      swap.cancel();
+      stopAll([node]);
+    },
   };
 };
 
@@ -370,6 +443,7 @@ const env: Factory = ({ ctx }) => {
   src.connect(out);
   src.start();
   const tracker = new EnvelopeTracker();
+  const hands = handStack();
   let last: Update;
   return {
     inputs: {},
@@ -378,7 +452,11 @@ const env: Factory = ({ ctx }) => {
       last = u;
     },
     note(e, time, seconds) {
+      hands.play(e);
       tracker.trigger(src.offset, time, seconds, e.vel, { a: num(last, 'a'), d: num(last, 'd'), s: num(last, 's') / 100, r: num(last, 'r') });
+    },
+    release(press, time) {
+      if (hands.lift(press) === 'stop') tracker.release(src.offset, time);
     },
     dispose: () => stopAll([src]),
   };
@@ -451,18 +529,23 @@ const filter: Factory = ({ ctx }) => {
   cv.connect(f.detune);
   f.connect(out);
   const m = mover();
+  const swap = switcher(ctx);
+  let kind = -1;
   return {
     inputs: { in: f, cv },
     out,
     update(u) {
       const type = num(u, 'type');
-      f.type = FILTERS[type];
+      if (type !== kind) {
+        kind = type;
+        swap.at(u.time, () => (f.type = FILTERS[type]));
+      }
       m.move(f.frequency, num(u, 'cutoff'), u.time);
       m.move(f.Q, type < 2 ? num(u, 'q') : 0.4 + num(u, 'q') * 0.8, u.time);
       m.move(cv.gain, num(u, 'depth') * 100, u.time);
       m.done();
     },
-    dispose() {},
+    dispose: swap.cancel,
   };
 };
 
@@ -652,6 +735,7 @@ const reverb: Factory = (e, id) => {
   const m = mover();
   let shape = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const swap = switcher(ctx);
   const seed = hashString(id);
   return {
     inputs: { in: input },
@@ -666,14 +750,19 @@ const reverb: Factory = (e, id) => {
         };
         // 拖动旋钮时别每一帧都重算几秒长的脉冲
         clearTimeout(timer);
-        if (!shape || !(ctx instanceof AudioContext)) apply();
+        swap.cancel();
+        if (shape && u.time - ctx.currentTime > 0.02) swap.at(u.time, apply);
+        else if (!shape || !(ctx instanceof AudioContext)) apply();
         else timer = setTimeout(apply, 140);
         shape = key;
       }
       mix.set(m, num(u, 'mix') / 100, u.time, 1.6);
       m.done();
     },
-    dispose: () => clearTimeout(timer),
+    dispose() {
+      clearTimeout(timer);
+      swap.cancel();
+    },
   };
 };
 

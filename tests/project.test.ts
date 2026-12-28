@@ -4,7 +4,7 @@ import { silenceReason } from '../src/core/diagnose';
 import { exportMidi, performBars, varLen } from '../src/core/midi';
 import { MODULES, moduleSize } from '../src/core/modules';
 import { Performer } from '../src/core/performer';
-import { addMod, applyScene, autoLayout, connect, connectError, copyMods, duplicateMods, emptyProject, enterScene, findMod, parseProject, pasteMods, removeMods, sceneAtBar, serializeProject, setParam, toggleMute, type Project } from '../src/core/project';
+import { addMod, applyScene, autoLayout, connect, connectError, copyMods, duplicateMods, emptyProject, enterScene, findMod, insertable, insertMod, LIMITS, parseProject, pasteMods, removeMods, sceneAtBar, serializeProject, setParam, toggleMute, type Project } from '../src/core/project';
 import { PRESETS } from '../src/core/presets';
 import { getScale, inScale } from '../src/core/theory';
 import { encodeWav } from '../src/core/wav';
@@ -15,6 +15,37 @@ const wire = (p: Project, a: string, ap: string, b: string, bp: string) => {
   if (r.error) throw new Error(r.error);
   return r.project;
 };
+
+describe('在连线中间插入', () => {
+  const links = (p: Project) => p.cables.map((c) => `${c.from}.${c.fromPort}>${c.to}.${c.toPort}`).sort();
+  const base = wire(wire(add(add(emptyProject(), 'osc'), 'chord'), 'osc1', 'out', 'out1', 'in'), 'chord1', 'note', 'osc1', 'note');
+  const cable = (p: Project, from: string) => p.cables.find((c) => c.from === from)!;
+  it('每一种列出的模块都能插进去，两头接好', () => {
+    for (const from of ['osc1', 'chord1']) {
+      const c = cable(base, from);
+      const list = insertable(base, c);
+      expect(list.length).toBeGreaterThan(1);
+      for (const d of list) {
+        const { project, id } = insertMod(base, c.id, d.type, 0, 0)!;
+        expect(project.cables).toHaveLength(3);
+        expect(links(project)).toContain(`${from}.${c.fromPort}>${id}.${d.inputs[0].id}`);
+        expect(links(project)).toContain(`${id}.${d.outputs[0].id}>${c.to}.${c.toPort}`);
+      }
+    }
+    expect(insertable(base, cable(base, 'chord1')).map((d) => d.type).sort()).toEqual(['arp', 'shift']);
+  });
+  it('控制线也能插，仍通到原来的调制口', () => {
+    const p = wire(add(base, 'lfo'), 'lfo1', 'out', 'osc1', 'fm');
+    expect(links(insertMod(p, cable(p, 'lfo1').id, 'vca', 0, 0)!.project)).toEqual(expect.arrayContaining(['lfo1.out>vca1.in', 'vca1.out>osc1.fm']));
+  });
+  it('接不上、没有这根线或模块已满时不动工程', () => {
+    expect(insertMod(base, cable(base, 'osc1').id, 'arp', 0, 0)).toBeNull();
+    expect(insertMod(base, 'nope', 'reverb', 0, 0)).toBeNull();
+    let full = base;
+    while (full.mods.length < LIMITS.mods) full = add(full, 'lfo');
+    expect(insertMod(full, cable(full, 'osc1').id, 'reverb', 0, 0)).toBeNull();
+  });
+});
 
 describe('连线规则', () => {
   const p = add(add(add(add(emptyProject(), 'osc'), 'prob'), 'filter'), 'delay');

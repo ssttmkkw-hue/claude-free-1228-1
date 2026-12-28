@@ -56,4 +56,16 @@ export class EnvelopeTracker {
     param.setTargetAtTime(peak * shape.s, this.attackEnd, Math.max(MIN, shape.d) / 3);
     param.setTargetAtTime(0, this.gateEnd, Math.max(MIN, shape.r) / 3);
   }
+
+  /** 提前松手：从此刻的值开始释放。已经在释放中则不管。 */
+  release(param: ParamLike, t: number): void {
+    if (t >= this.gateEnd) return;
+    const v = this.valueAt(t);
+    param.cancelScheduledValues(t);
+    if (t < this.attackEnd) param.linearRampToValueAtTime(v, t);
+    else param.setValueAtTime(v, t);
+    this.t0 = this.attackEnd = this.gateEnd = t;
+    this.v0 = this.peak = v;
+    param.setTargetAtTime(0, t, Math.max(MIN, this.shape.r) / 3);
+  }
 }

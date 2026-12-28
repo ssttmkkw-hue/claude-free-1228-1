@@ -195,11 +195,16 @@ input[type='range'] { padding: 0; min-height: 0; border: 0; background: none; ac
 .quick p { grid-column: 1 / -1; padding: 2px 6px 4px; color: var(--muted); font-size: 13px; }
 .quick button { justify-content: flex-start; padding: 0 6px; background: none; border-color: transparent; font-size: 13px; }
 .quick button:hover { background: var(--card-2); }
+.quick input { grid-column: 1 / -1; margin: 0 4px 4px; }
 .quick .flower { width: 18px; height: 18px; }
 .zoom, .sel-bar { position: absolute; right: 14px; display: flex; gap: 4px; z-index: 10; }
 .zoom { bottom: 14px; }
 .zoom button { width: 36px; padding: 0; }
-.sel-bar { top: 14px; }
+.sel-bar { top: 14px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 28px); }
+.sel-bar [aria-pressed='true'] { background: var(--fx); border-color: var(--fx); color: #1b2510; }
+.solo-chip { position: absolute; left: 14px; top: 14px; z-index: 10; max-width: calc(100% - 28px); background: var(--fx); border-color: var(--fx); color: #1b2510; font-weight: 600; }
+.solo-chip:hover { background: #c9e592; }
+.solo-chip span { overflow: hidden; text-overflow: ellipsis; }
 
 /* 引导 */
 .tour { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 15; width: min(430px, calc(100% - 32px)); padding: 16px 20px; border-radius: 14px; background: #f3ead0; color: #22302a; box-shadow: 0 18px 50px rgb(0 0 0 / .5); cursor: default; }
@@ -302,6 +307,8 @@ progress { width: 100%; margin-top: 10px; accent-color: var(--audio); }
   .palette-toggle { display: inline-flex; position: absolute; left: 12px; bottom: 12px; z-index: 10; min-height: 42px; background: var(--card-2); }
   .palette-toggle.hint { border-color: var(--audio); }
   .stage { position: relative; }
+  .sel-bar button { padding: 0 9px; font-size: 13px; }
+  .solo-chip { top: auto; bottom: 62px; left: 12px; }
   .tour { bottom: 64px; padding: 12px 16px; }
   .dock { height: 64px; gap: 10px; }
   .dock-info { width: 78px; }

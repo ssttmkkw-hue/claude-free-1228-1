@@ -1,5 +1,5 @@
 /** 工程数据：不可变结构 + 纯函数编辑操作。撤销、存档、分享都建立在它上面。 */
-import { cleanParam, defaultParams, moduleDef, moduleSize, mustDef, type Params, type ParamValue, type PortDef, type Signal } from './modules';
+import { cleanParam, defaultParams, moduleDef, moduleSize, MODULES, mustDef, type ModuleDef, type Params, type ParamValue, type PortDef, type Signal } from './modules';
 import { SCALES } from './theory';
 
 export interface Mod {
@@ -198,6 +198,25 @@ export function disconnect(p: Project, cableId: string): Project {
   return { ...p, cables: p.cables.filter((c) => c.id !== cableId) };
 }
 
+const signalOf = (p: Project, c: Cable): Signal => findPort(findMod(p, c.from)!.type, 'out', c.fromPort)!.signal;
+/** 能插进这根线中间的模块：声音和控制线上是各种处理，音符线上是琶音器和音符变换 */
+export function insertable(p: Project, cable: Cable): ModuleDef[] {
+  const note = signalOf(p, cable) === 'note';
+  return MODULES.filter((d) => d.category === (note ? '音序' : '处理') && d.inputs.length && d.outputs.length);
+}
+/** 把新模块插进一根线中间：原来的线剪断，两头各接上它。 */
+export function insertMod(p: Project, cableId: string, type: string, x: number, y: number): { project: Project; id: string } | null {
+  const c = p.cables.find((e) => e.id === cableId);
+  if (!c || !insertable(p, c).some((d) => d.type === type)) return null;
+  const added = addMod(p, type, x, y);
+  if (!added) return null;
+  const def = mustDef(type);
+  // 插入会多出一根线，刚好到顶时宁可不动
+  const head = connect(disconnect(added.project, c.id), c.from, c.fromPort, added.id, def.inputs[0].id);
+  const tail = connect(head.project, added.id, def.outputs[0].id, c.to, c.toPort);
+  return head.error || tail.error ? null : { project: tail.project, id: added.id };
+}
+
 /** 自动整理：按信号流向分列；一列太高就折成并排的几列，让整体比例接近屏幕，全景时看得更清楚。 */
 export function autoLayout(p: Project, aspect = 1.75): Project {
   const GAP_X = 72, GAP_Y = 24, GAP_SUB = 28;
@@ -386,7 +405,8 @@ export function parseProject(raw: unknown): Project {
     const cur = raw.scene;
     p = { ...p, scenes, scene: typeof cur === 'number' && scenes[cur] ? cur : null };
   }
-  return p;
+  // 不足两个场景就没有什么可轮换的
+  return p.arrange && p.scenes.filter(Boolean).length < 2 ? { ...p, arrange: false } : p;
 }
 
 export const serializeProject = (p: Project, pretty = true) => JSON.stringify(p, null, pretty ? 2 : undefined);

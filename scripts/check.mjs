@@ -17,6 +17,8 @@ const ok = (name, pass, info = '') => {
 };
 const errors = [];
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+// 机器繁忙时一次点击也可能要等很久，那不是产品的错
+context.setDefaultTimeout(120_000);
 const page = await context.newPage();
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => ['error', 'warning'].includes(m.type()) && errors.push(m.text()));
@@ -302,6 +304,7 @@ await page.waitForTimeout(300);
 const link = await page.locator('dialog input[readonly]').inputValue();
 ok('分享链接长度适中', link.length < 6000, link.length);
 const fresh = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+fresh.setDefaultTimeout(120_000);
 const phone = await fresh.newPage();
 phone.on('pageerror', (e) => errors.push(e.message));
 await phone.goto(link);
@@ -533,9 +536,213 @@ ok('Delete 解除绑定', (await toastText()) === '已解除 MIDI 绑定' && !Ob
 
 await page.evaluate(() => { const g = window.__garden; const p = g.store.project; g.store.load({ ...p, mods: p.mods.filter((m) => m.type === 'out'), cables: [], scenes: [null, null, null, null], scene: null, arrange: false }); g.board.add('osc'); });
 
+// ── 按住延音、定格、独听、方向键 ──
+const bench = (types, wires) => page.evaluate(async ([types, wires]) => {
+  const g = window.__garden;
+  g.engine.stop();
+  const p = g.store.project;
+  g.store.load({ ...p, bpm: 120, swing: 0, scale: 'gong', root: 0, mods: p.mods.filter((m) => m.type === 'out').map((m) => ({ ...m, id: 'out1' })), cables: [], scenes: [null, null, null, null], scene: null, arrange: false });
+  for (const t of types) g.board.add(t);
+  g.store.edit({ ...g.store.project, cables: wires.map((w, i) => { const [from, fromPort, to, toPort] = w.split(' '); return { id: `c${i + 1}`, from, fromPort, to, toPort }; }) });
+  g.board.fit();
+  await new Promise((r) => setTimeout(r, 400));
+  await g.engine.start();
+}, [types, wires]);
+await bench(['keys', 'osc'], ['keys1 note osc1 note', 'osc1 out out1 in']);
+await page.waitForTimeout(400);
+await page.keyboard.down('a');
+await page.waitForTimeout(1500);
+const sustained = await maxPeak(200);
+await page.keyboard.down('g');
+await page.waitForTimeout(500);
+await page.keyboard.up('g');
+await page.waitForTimeout(200);
+const back = await page.evaluate(() => window.__garden.engine.rack.slots.get('osc1').inst);
+const stillOn = await maxPeak(200);
+await page.keyboard.up('a');
+await page.waitForTimeout(900);
+const lifted = await maxPeak(200);
+ok('按住琴键延音，松开收声', !!back && sustained > 0.05 && stillOn > 0.05 && lifted < 0.005, [sustained, stillOn, lifted].map((x) => x.toFixed(3)).join());
+await page.keyboard.down('a');
+await page.waitForTimeout(600);
+await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+await page.waitForTimeout(900);
+ok('切走窗口时不会留下长音', (await maxPeak(200)) < 0.005);
+await page.keyboard.up('a');
+const freeze = page.locator('.sel-bar button', { hasText: '定格旋律' });
+await page.locator('.node[data-id="keys1"] header').click();
+await freeze.click();
+const looped = await page.evaluate(() => { const p = window.__garden.store.project; return { grid: p.mods.find((m) => m.type === 'draw')?.params.grid, wires: p.cables.map((c) => `${c.from}>${c.to}`).sort().join() }; });
+ok('弹过的音能定格成循环，键盘仍接着', looped.grid?.some(Boolean) && looped.wires === 'draw1>osc1,keys1>osc1,osc1>out1', JSON.stringify(looped));
+ok('定格后自己循环起来', (await maxPeak(2500)) > 0.05);
+await shot('19-freeze');
+
+await bench(['prob', 'osc', 'noise'], ['prob1 note osc1 note', 'osc1 out out1 in', 'noise1 out out1 in']);
+await page.waitForTimeout(3500);
+await page.locator('.node[data-id="prob1"] header').click();
+const played = await page.evaluate(() => window.__garden.engine.heard('prob1').slice(-3).map((e) => [e.tick / 6 % 16, e.notes[0]]));
+await freeze.click();
+const froze = await page.evaluate((played) => {
+  const p = window.__garden.store.project, d = p.mods.find((m) => m.type === 'draw').params, steps = [0, 2, 4, 7, 9];
+  const has = ([col, note]) => Array.from({ length: 10 }, (_, r) => r).some((r) => (d.grid[col] >> r) & 1 && 60 + 12 * (d.oct + Math.floor(r / 5)) + steps[r % 5] === note);
+  return { same: played.length > 0 && played.every(has), wires: p.cables.map((c) => `${c.from}>${c.to}`).sort().join() };
+}, played);
+ok('音序器定格后音高与听到的一致，并接管连线', froze.same && froze.wires === 'draw1>osc1,noise1>out1,osc1>out1', JSON.stringify(froze));
+await page.keyboard.press('Control+z');
+ok('定格可以撤销', (await count()) === '4,3', await count());
+
+const wiresLive = () => page.evaluate(() => [...window.__garden.engine.rack.wires.values()].map((w) => w.cable.from).sort().join());
+await page.locator('.node[data-id="prob1"] header').click();
+await page.keyboard.press('s');
+ok('独听音序器只留它驱动的声音', (await wiresLive()) === 'osc1' && (await page.locator('.solo-chip').textContent()).includes('概率音序器') && (await count()) === '4,3', await wiresLive());
+await shot('20-solo');
+await page.locator('.node[data-id="osc1"] .node-del').click();
+ok('独听的声音没了就恢复全部', (await wiresLive()) === 'noise1' && !(await page.locator('.solo-chip').isVisible()));
+await page.keyboard.press('Control+z');
+await page.locator('.node[data-id="noise1"] header').click();
+await page.locator('.sel-bar button', { hasText: '独听' }).click();
+const only = await wiresLive();
+await page.locator('.solo-chip').click();
+ok('点提示条结束独听', only === 'noise1' && (await wiresLive()) === 'noise1,osc1', only);
+
+const spotOf = () => page.evaluate(() => { const m = window.__garden.store.project.mods.find((x) => x.id === 'noise1'); return [m.x, m.y]; });
+const p0 = await spotOf();
+for (const k of ['ArrowRight', 'ArrowRight', 'Shift+ArrowDown']) await page.keyboard.press(k);
+const p1 = await spotOf();
+await page.keyboard.press('Control+z');
+const p2 = await spotOf();
+ok('方向键挪动模块，每次松手各算一步', p1[0] - p0[0] === 16 && p1[1] - p0[1] === 32 && p2[1] === p0[1] && p2[0] === p1[0], [p0, p1, p2].join(' → '));
+
+// 场景切换提前排好时，波形要等到那一刻才换
+const punctual = await page.evaluate(async () => {
+  const { engine, store } = window.__garden;
+  const rack = engine.rack, p = store.project;
+  const seen = [];
+  const make = engine.ctx.createOscillator.bind(engine.ctx);
+  engine.ctx.createOscillator = () => (seen.push(make()), seen.at(-1));
+  store.edit({ ...p, mods: [...p.mods, { ...p.mods.find((m) => m.id === 'osc1'), id: 'osc9' }] });
+  const node = seen[0];
+  const before = node.type;
+  const at = engine.time + 0.8;
+  rack.sync({ ...store.project, mods: store.project.mods.map((m) => (m.id === 'osc9' ? { ...m, params: { ...m.params, wave: 3 } } : m)) }, at);
+  await new Promise((r) => setTimeout(r, 300));
+  const early = node.type;
+  while (node.type === before && engine.time < at + 1) await new Promise((r) => setTimeout(r, 2));
+  engine.ctx.createOscillator = make;
+  return { before, early, after: node.type, late: engine.time - at };
+});
+ok('换波形准点发生，不会提前', punctual.early === punctual.before && punctual.after === 'square' && punctual.late > -0.005 && punctual.late < 0.15, JSON.stringify(punctual));
+
+// ── 在连线中间插入、菜单筛选 ──
+await bench(['prob', 'osc'], ['prob1 note osc1 note', 'osc1 out out1 in']);
+const wiresNow = () => page.evaluate(() => window.__garden.store.project.cables.map((c) => `${c.from}>${c.to}`).sort().join());
+/** 像人一样：把鼠标移到线上没被卡片盖住的地方，再点冒出来的加号 */
+const clickPlus = async (id) => {
+  const at = await page.evaluate((id) => {
+    const path = document.querySelector(`.cable[data-id="${id}"] .hit`);
+    const m = path.getScreenCTM(), len = path.getTotalLength();
+    for (let k = 0.5; k < 1; k += 0.02) for (const f of [k, 1 - k]) {
+      const p = path.getPointAtLength(len * f).matrixTransform(m);
+      const clear = [[0, 0], [14, -20], [14, -10]].every(([x, y]) => !document.elementFromPoint(p.x + x, p.y + y)?.closest('.node,button'));
+      if (clear && document.elementFromPoint(p.x, p.y) === path) return { x: p.x, y: p.y };
+    }
+    return null;
+  }, id);
+  await page.mouse.move(at.x, at.y - 60);
+  await page.mouse.move(at.x, at.y);
+  const b = await center(`.cable[data-id="${id}"] .plus circle`);
+  await page.mouse.move(b.x, b.y, { steps: 6 });
+  await page.mouse.down();
+  await page.mouse.up();
+};
+await clickPlus('c2');
+await page.locator('.quick').waitFor();
+await shot('21-insert');
+await page.keyboard.type('混');
+const matched = await page.locator('.quick button:visible').allTextContents();
+await page.keyboard.press('ArrowDown');
+const onItem = await page.evaluate(() => document.activeElement.textContent);
+await page.keyboard.press('Enter');
+ok('加号能在线中间插入，菜单可打字筛选', matched.join() === '混响,混音器' && onItem === '混响' && (await wiresNow()) === 'osc1>reverb1,prob1>osc1,reverb1>out1', `${matched} ${await wiresNow()}`);
+ok('插入后声音仍通', (await maxPeak(2500)) > 0.05);
+await page.keyboard.press('Control+z');
+ok('插入可以一步撤销', (await wiresNow()) === 'osc1>out1,prob1>osc1', await wiresNow());
+await page.locator('.node[data-id="osc1"] header').click();
+const osc0 = await page.evaluate(() => window.__garden.store.project.mods.find((m) => m.id === 'osc1').x);
+await clickPlus('c1');
+await page.keyboard.press('ArrowRight');
+await page.keyboard.press('Escape');
+ok('菜单里的方向键不会挪动模块，Esc 收起菜单', !(await page.locator('.quick').isVisible()) && osc0 === (await page.evaluate(() => window.__garden.store.project.mods.find((m) => m.id === 'osc1').x)));
+
+// ── 定格不串味 ──
+const memory = await page.evaluate(async () => {
+  const { engine, store } = window.__garden;
+  const had = engine.heard('prob1').length;
+  const p = store.project;
+  store.edit({ ...p, mods: p.mods.filter((m) => m.id !== 'prob1'), cables: p.cables.filter((c) => c.from !== 'prob1') });
+  store.edit(p);
+  const reborn = engine.heard('prob1').length;
+  await new Promise((r) => setTimeout(r, 1500));
+  engine.stop();
+  const paused = engine.heard('prob1').length;
+  store.load({ ...p });
+  return { had, reborn, paused, loaded: engine.heard('prob1').length };
+});
+ok('定格只认现在这个模块响过的音', memory.had > 0 && memory.reborn === 0 && memory.paused > 0 && memory.loaded === 0, JSON.stringify(memory));
+
+// ── 延音踏板 ──
+/** 按音频时钟等待：机器繁忙时它走得比墙上的钟慢 */
+const audioWait = (sec) => page.evaluate(async (sec) => {
+  const { engine } = window.__garden;
+  for (const until = engine.time + sec; engine.time < until;) await new Promise((r) => setTimeout(r, 20));
+}, sec);
+await bench(['keys', 'osc'], ['keys1 note osc1 note', 'osc1 out out1 in']);
+await page.evaluate(() => { window.__cc(0xb0, 64, 127); window.__cc(0x90, 60, 110); });
+await audioWait(0.7);
+await page.evaluate(() => window.__cc(0x80, 60, 0));
+await audioWait(1);
+const underPedal = await maxPeak(200);
+await page.evaluate(() => window.__cc(0xb0, 64, 0));
+await audioWait(1);
+const pedalUp = await maxPeak(200);
+ok('延音踏板托住松开的键，抬脚才收', underPedal > 0.05 && pedalUp < 0.005, [underPedal, pedalUp].map((x) => x.toFixed(3)).join());
+await page.evaluate(() => window.__cc(0x90, 62, 110));
+await audioWait(0.6);
+const ringing = await maxPeak(200);
+await page.evaluate(() => window.__cc(0xb0, 123, 0));
+await audioWait(1);
+const hushed = await maxPeak(200);
+ok('键盘发来“全部收声”时立刻安静', ringing > 0.05 && hushed < 0.005, [ringing, hushed].map((x) => x.toFixed(4)).join());
+
+// ── 轮换途中撤销 ──
+const undone = await page.evaluate(async () => {
+  const { engine, store, presets } = window.__garden;
+  engine.stop();
+  store.load({ ...presets.find((p) => p.id === 'techno').make(), bpm: 200 });
+  store.edit({ ...store.project, scenes: store.project.scenes.map((s) => s && { ...s, bars: 1, fade: undefined }) });
+  await engine.start();
+  store.edit({ ...store.project, swing: 0.2 });
+  const from = store.project.scene;
+  while (store.project.scene === from) await new Promise((r) => setTimeout(r, 10));
+  const live = store.project.scene;
+  document.querySelector('[aria-label="撤销"]').click();
+  return { from, live, after: store.project.scene, sounding: engine.conductor.sounding.scene, swing: store.project.swing };
+});
+ok('轮换途中撤销不会跳回旧场景', undone.live !== undone.from && undone.after === undone.live && undone.sounding === undone.live && undone.swing !== 0.2, JSON.stringify(undone));
+
+// ── 选完下拉框，空格仍是播放 ──
+await page.evaluate(() => window.__garden.engine.stop());
+await page.locator('.rules select').first().dispatchEvent('pointerdown');
+await page.locator('.rules select').first().focus();
+await page.locator('.rules select').first().selectOption({ index: 3 });
+await page.keyboard.press(' ');
+await page.waitForTimeout(400);
+ok('选完下拉框后空格仍能播放', await page.evaluate(() => window.__garden.engine.playing));
+
 // ── 无声提示与现场录音 ──
 await page.evaluate(() => window.__garden.engine.stop());
 await page.waitForTimeout(500);
+await page.evaluate(() => { const g = window.__garden, p = g.store.project; g.store.load({ ...p, mods: p.mods.filter((m) => m.type === 'out'), cables: [], scenes: [null, null, null, null], scene: null, arrange: false }); g.board.add('osc'); });
 await page.keyboard.press('Escape');
 await page.keyboard.press(' ');
 ok('没接主输出时说明原因', (await toastText()).includes('主输出'), await toastText());

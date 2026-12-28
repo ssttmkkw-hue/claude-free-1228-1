@@ -2,7 +2,9 @@
 import { Conductor } from '../core/arrange';
 import { Clock, TICKS_PER_BAR } from '../core/clock';
 import { Performer, type Emission } from '../core/performer';
+import type { Heard } from '../core/freeze';
 import { applyScene, type Project } from '../core/project';
+import { soloView } from '../core/stems';
 import { createMaster, Rack } from './rack';
 import { Recording } from './recording';
 import { loadWorklets } from './worklet';
@@ -15,6 +17,10 @@ export interface PlayedNote extends Emission {
 const AHEAD = 0.16;
 const AHEAD_HIDDEN = 2.5;
 const INTERVAL = 25;
+/** 按住的键先当作很长的音，松手时再收 */
+const HOLD = 3600;
+/** 每个模块记住最近多少次发声，够“定格”用 */
+const MEMORY = 96;
 
 /** 放在 Worker 里的节拍器：后台标签页的主线程计时器会被限到每秒一次，Worker 不会。 */
 function createTicker(fn: () => void): () => void {
@@ -58,13 +64,21 @@ export class Engine {
   analyser: AnalyserNode | null = null;
   playing = false;
   muted = false;
+  /** 正在独听的模块；空表示听全部 */
+  private solo: readonly string[] = [];
+  private presses = 0;
+  private memory = new Map<string, Heard[]>();
+  private stoppedAt = 0;
   private recording: Recording | null = null;
   /** 播放、静音或录音状态改变时通知界面 */
   onState: () => void = () => {};
   /** 录音结束，交出 WAV 文件 */
   onRecorded: (wav: Blob, seconds: number, full: boolean) => void = () => {};
 
-  constructor(private project: Project) {
+  /** 真正拿去发声的工程：独听时少了别的声源 */
+  private project: Project;
+  constructor(private whole: Project) {
+    this.project = whole;
     document.addEventListener('visibilitychange', () => {
       if (!this.playing) return;
       // 手机来电或锁屏会打断声音，回到页面时接着放
@@ -133,6 +147,7 @@ export class Engine {
     this.clock.jump(this.startTick, t0);
     this.nextTick = this.startTick;
     this.queue = [];
+    this.memory.clear();
     this.sceneQueue = this.conductor.scene === null ? [] : [{ scene: this.conductor.scene, time: ctx.currentTime }];
     this.master.gain.cancelScheduledValues(0);
     this.master.gain.setValueAtTime(0, ctx.currentTime);
@@ -147,6 +162,7 @@ export class Engine {
   stop(): void {
     if (!this.playing || !this.ctx) return;
     this.turn++;
+    this.stoppedAt = this.position;
     this.playing = false;
     this.stopTicker?.();
     this.stopTicker = null;
@@ -206,8 +222,8 @@ export class Engine {
   }
 
   /** 编辑后同步到正在播放的声音；换了种子则需要重新播放才会从头生效。 */
-  update(p: Project): void {
-    this.project = p;
+  update(whole: Project): void {
+    const p = this.adopt(whole);
     if (!this.playing || !this.ctx) return;
     this.clock!.retime(this.nextTick, p.bpm, p.swing);
     // 下一个场景已提前排好、界面还没跟上时，别把声音拽回旧场景
@@ -219,10 +235,24 @@ export class Engine {
     this.applyMonitor();
   }
 
+  private adopt(whole: Project): Project {
+    this.whole = whole;
+    // 编号会重复使用：删掉的模块不能把记忆留给后来的同名者
+    for (const id of this.memory.keys()) if (!whole.mods.some((m) => m.id === id)) this.memory.delete(id);
+    return (this.project = (this.solo.length && soloView(whole, this.solo)) || whole);
+  }
+  /** 独听所选模块；传空则恢复全部。只影响现场（含录音），不影响导出。 */
+  setSolo(ids: readonly string[]): void {
+    this.solo = ids;
+    this.update(this.whole);
+  }
+
   /** 载入新工程：正在播放就从头重放。 */
   async load(p: Project): Promise<void> {
-    this.project = p;
+    this.adopt(p);
     if (this.playing) await this.seek(0);
+    // 停着时换了工程，“定格”不该还认得上一首的音符
+    else this.memory.clear();
   }
 
   /** 跳到第 bar 小节（从 0 数）；没在播放就从那里开始播放。 */
@@ -239,12 +269,46 @@ export class Engine {
     await this.start(bar);
   }
 
-  /** 现场弹奏一个音，立刻发声。 */
-  playKey(modId: string, midi: number, vel: number, seconds: number): void {
-    if (!this.playing || !this.clock) return;
-    const e: Emission = { from: modId, notes: [midi], vel, dur: seconds / this.clock.tickDuration, step: 0 };
+  /** 现场按下一个键，立刻发声；返回松手函数。按得再短也至少响 seconds 秒。 */
+  pressKey(modId: string, midi: number, vel: number, seconds: number): () => void {
+    if (!this.playing || !this.clock) return () => {};
+    const press = ++this.presses;
+    const { rack, performer, clock } = this;
+    const began = this.time;
+    const tick = this.position;
+    const e: Emission = { from: modId, notes: [midi], vel, dur: HOLD / clock.tickDuration, step: 0, press };
     // 用非整数 tick 触发：只让音符流过变换和琶音器，不会惊动其他音序器
-    this.deliver(this.performer!.tick(this.nextTick - 0.5, [e]), this.time + 0.004);
+    const sent = performer!.tick(this.nextTick - 0.5, [e]);
+    this.deliver(sent, this.time + 0.004);
+    const notes = sent.map((x) => this.remember(x, tick, seconds / clock.tickDuration));
+    let lifted = false;
+    return () => {
+      if (lifted) return;
+      lifted = true;
+      const wait = seconds - (this.time - began);
+      const lift = () => {
+        for (const x of notes) x.dur = Math.max(x.dur, (this.time - began) / clock.tickDuration);
+        // 其间重放过，旧机架已经拆掉
+        if (!this.playing || this.rack !== rack) return;
+        performer!.release(press);
+        rack!.release(press, this.time + 0.004);
+      };
+      if (wait > 0) setTimeout(lift, wait * 1000);
+      else lift();
+    };
+  }
+
+  private remember(e: Emission, tick: number, dur = e.dur): Heard {
+    const list = this.memory.get(e.from) ?? this.memory.set(e.from, []).get(e.from)!;
+    const x: Heard = { tick, notes: e.notes, dur };
+    list.push(x);
+    if (list.length > MEMORY) list.shift();
+    return x;
+  }
+  /** 某个音符模块最近真正响过的音；停止之后仍可取，重新播放才清空。 */
+  heard(id: string): readonly Heard[] {
+    const now = this.playing ? this.position : this.stoppedAt;
+    return (this.memory.get(id) ?? []).filter((x) => x.tick <= now);
   }
 
   private deliver(list: Emission[], time: number): void {
@@ -262,7 +326,9 @@ export class Engine {
     if (clock.timeOf(this.nextTick) < now - 0.25) clock.jump(this.nextTick, now + 0.03);
     for (const { tick, time } of clock.collect(this.nextTick, now + (document.hidden ? AHEAD_HIDDEN : AHEAD))) {
       this.advance(tick, time);
-      this.deliver(this.performer!.tick(tick), time);
+      const list = this.performer!.tick(tick);
+      this.deliver(list, time);
+      for (const e of list) this.remember(e, tick);
       this.nextTick = tick + 1;
     }
     // 后台时界面不取队列，别让它无限增长

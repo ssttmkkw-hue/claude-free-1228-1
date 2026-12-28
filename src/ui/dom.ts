@@ -39,6 +39,8 @@ const ICONS = {
   loop: 'M17 3l3 3-3 3M20 6H8a4 4 0 0 0-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 0 0 4-4v-1',
   leaf: 'M5 19C5 9 10 5 20 4c0 10-5 15-13 14M5 21c1-5 4-8 9-10',
   copy: 'M8 8h11v11H8zM5 15V5h10',
+  ear: 'M7 9a5 5 0 0 1 10 0c0 4-4 4.5-4 8a3 3 0 0 1-5.5 1.6M10 9.5a2 2 0 0 1 4 0c0 1.6-1.8 2-1.8 3.5',
+  freeze: 'M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5',
   trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',
 } as const;
 export type IconName = keyof typeof ICONS;

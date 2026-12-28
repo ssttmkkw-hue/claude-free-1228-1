@@ -8,7 +8,7 @@ import { fromUnit } from './knob';
 import { silenceReason } from '../core/diagnose';
 import { PRESETS } from '../core/presets';
 import { arrangementBars, autoLayout, applyScene, clearScene, emptyProject, enterScene, findMod, LIMITS, modName, parseProject, SCENE_NAMES, sceneStart, serializeProject, setParam, setSceneBars, setSceneFade, type Project } from '../core/project';
-import { splitStems } from '../core/stems';
+import { soloView, splitStems } from '../core/stems';
 import { PPQ } from '../core/clock';
 import { growGarden } from '../core/grow';
 import { randomSeedName } from '../core/rng';
@@ -100,15 +100,67 @@ export async function startApp(root: HTMLElement): Promise<void> {
     download(`${store.project.name} 现场.wav`, wav, 'audio/wav');
     toast(`${full ? '录满 10 分钟，已自动保存' : '录音已保存'}（${formatTime(seconds)}）`);
   };
-  const playKey = async (modId: string, midi: number, vel: number) => {
-    const m = findMod(store.project, modId);
-    if (!m) return;
-    if (!engine.playing) await play();
-    engine.playKey(modId, midi, vel, m.params.gate as number);
+  /** 按下一个音，返回松手函数。第一次弹要等声音启动，其间松了手也算数 */
+  const pressKey = (modId: string, midi: number, vel: number): (() => void) => {
+    let up = false;
+    let lift: (() => void) | null = null;
+    const strike = () => {
+      const m = findMod(store.project, modId);
+      if (!m) return;
+      lift = engine.pressKey(modId, midi, vel, m.params.gate as number);
+      if (up) lift();
+    };
+    if (engine.playing) strike();
+    else void play().then(strike);
+    return () => {
+      up = true;
+      lift?.();
+    };
   };
-  const keyDegree = (id: string, deg: number) => {
+  const pressDegree = (id: string, deg: number) => {
     const p = store.project;
-    void playKey(id, degreeToMidi(deg, p.root, getScale(p.scale), findMod(p, id)!.params.oct as number), 0.85);
+    return pressKey(id, degreeToMidi(deg, p.root, getScale(p.scale), findMod(p, id)!.params.oct as number), 0.85);
+  };
+  /** 电脑键盘和 MIDI 键盘上正按着的键 */
+  const down = new Map<string, (() => void)[]>();
+  const liftKey = (key: string) => {
+    down.get(key)?.forEach((lift) => lift());
+    down.delete(key);
+  };
+  const holdKey = (key: string, lifts: (() => void)[]) => {
+    liftKey(key);
+    down.set(key, lifts);
+  };
+  const isMidi = (key: string) => key.startsWith('midi');
+  const liftWhere = (match: (key: string) => boolean) => [...down.keys()].filter(match).forEach(liftKey);
+  /** 电脑键盘弹奏；画布上没有“键盘输入”时返回 false */
+  const typeKey = (key: string): boolean => {
+    const deg = key.length === 1 ? 'asdfghjkl'.indexOf(key) : -1;
+    const keys = store.project.mods.filter((m) => m.type === 'keys');
+    if (deg < 0 || !keys.length) return false;
+    holdKey(key, keys.map((m) => pressDegree(m.id, deg)));
+    return true;
+  };
+
+  // ── 独听 ──
+  let solo: string[] = [];
+  const setSolo = (ids: string[]) => {
+    if (ids.length && !soloView(store.project, ids)) return toast('它的声音还没有接到主输出，没有可独听的');
+    solo = ids;
+    engine.setSolo(ids);
+    syncSolo();
+  };
+  const toggleSolo = () => {
+    const ids = board.selection.filter((id) => findMod(store.project, id)?.type !== 'out');
+    if (solo.length && (!ids.length || ids.join() === solo.join())) return setSolo([]);
+    if (!ids.length) return toast('先点选一个模块，再按“独听”');
+    setSolo(ids);
+  };
+  const syncSolo = () => {
+    const names = solo.flatMap((id) => findMod(store.project, id) ?? []).map(modName);
+    soloChip.hidden = !names.length;
+    soloChip.querySelector('span')!.textContent = `正在独听：${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 个` : ''}`;
+    soloBtn.setAttribute('aria-pressed', String(!!solo.length && board.selection.join() === solo.join()));
   };
 
   // ── MIDI ──
@@ -128,6 +180,14 @@ export async function startApp(root: HTMLElement): Promise<void> {
     return old.length > 0;
   };
   let midiReady = false;
+  /** 延音踏板踩着时，松开的键先记在这里，抬脚再收 */
+  let pedal = false;
+  const pedalled = new Set<string>();
+  const liftPedal = () => {
+    pedal = false;
+    pedalled.forEach(liftKey);
+    pedalled.clear();
+  };
   const onMidi = (e: MIDIMessageEvent) => {
     if (!e.data) return;
     const [status, a, b] = e.data;
@@ -136,8 +196,20 @@ export async function startApp(root: HTMLElement): Promise<void> {
       const p = store.project;
       const keys = p.mods.filter((m) => m.type === 'keys');
       if (!keys.length) toast('收到 MIDI 音符了。加一个“键盘输入”模块就能弹');
-      for (const m of keys) void playKey(m.id, quantize(a + 12 * (m.params.oct as number), p.root, getScale(p.scale)), b / 127);
+      pedalled.delete(`midi${a}`);
+      holdKey(`midi${a}`, keys.map((m) => pressKey(m.id, quantize(a + 12 * (m.params.oct as number), p.root, getScale(p.scale)), b / 127)));
+    } else if (kind === 8 || kind === 9) {
+      if (pedal && down.has(`midi${a}`)) pedalled.add(`midi${a}`);
+      else liftKey(`midi${a}`);
     } else if (kind === 11) {
+      // 64 是延音踏板；120、123 是键盘发来的“全部收声”。已被绑到旋钮上的除外
+      if (!learning && !ccMap[a]) {
+        if (a === 64) return b >= 64 ? void (pedal = true) : liftPedal();
+        if (a === 120 || a === 123) {
+          liftPedal();
+          return liftWhere(isMidi);
+        }
+      }
       if (learning) {
         // 一个旋钮只听一个控制器，改绑时放开旧的
         unbind(learning);
@@ -169,7 +241,13 @@ export async function startApp(root: HTMLElement): Promise<void> {
       const access = await navigator.requestMIDIAccess();
       const bind = () => access.inputs.forEach((i) => (i.onmidimessage = onMidi));
       bind();
-      access.onstatechange = bind;
+      access.onstatechange = (e) => {
+        bind();
+        // 弹到一半拔掉键盘，就再也收不到松手了
+        if (e?.port?.state !== 'disconnected') return;
+        liftPedal();
+        liftWhere(isMidi);
+      };
       midiReady = true;
       toast(access.inputs.size ? `已连接 ${access.inputs.size} 个 MIDI 设备` : 'MIDI 已开启，插上键盘即可使用');
       return true;
@@ -181,7 +259,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
 
   const scope = new Scope(engine);
   const board = new Board(store, engine, {
-    playKey: keyDegree,
+    pressKey: pressDegree,
     connectMidi: () => void connectMidi(),
     async learn(id, param, name) {
       if (!(await connectMidi())) return;
@@ -194,6 +272,8 @@ export async function startApp(root: HTMLElement): Promise<void> {
       engine.monitor(sound ? m.id : null);
       scope.setSource(sound ? modName(m) : '主输出');
       selBar.hidden = !ids.length;
+      freezeBtn.hidden = !board.freezable;
+      syncSolo();
     },
   });
   const garden = new Garden(engine, store);
@@ -222,8 +302,15 @@ export async function startApp(root: HTMLElement): Promise<void> {
     place.replaceWith(input);
     input.select();
   }, { cls: 'place', title: '小节 . 拍。点一下，输入小节号再按回车，就从那里开始播放' });
-  const undo = () => { if (store.undo()) board.fit(); };
-  const redo = () => { if (store.redo()) board.fit(); };
+  const travel = (move: () => boolean) => {
+    const { scene } = store.project;
+    if (move()) return board.fit();
+    // 旧版本记着当时所在的场景；轮换途中撤销，不该把声音也拽回那个场景
+    const p = store.project;
+    if (engine.playing && p.arrange && scene !== null && scene !== p.scene && p.scenes[scene]) store.amend(applyScene(p, scene));
+  };
+  const undo = () => travel(() => store.undo());
+  const redo = () => travel(() => store.redo());
   const undoBtn = button('撤销', undo, { icon: 'undo', hideLabel: true, title: '撤销（Ctrl+Z）' });
   const redoBtn = button('重做', redo, { icon: 'redo', hideLabel: true, title: '重做（Ctrl+Shift+Z）' });
   const nameInput = h('input', { class: 'project-name', maxlength: 60, 'aria-label': '工程名', spellcheck: 'false' });
@@ -372,13 +459,18 @@ export async function startApp(root: HTMLElement): Promise<void> {
     if (!(e.target as Element).closest('.palette-toggle')) root.classList.remove('palette-open');
   }, true);
 
+  const soloBtn = button('独听', toggleSolo, { icon: 'ear', title: '只听与所选模块有关的声音，再点一次恢复（S）' });
+  const freezeBtn = button('定格旋律', () => board.freeze(), { icon: 'freeze', title: '把它刚才响过的 16 步变成一块可以逐格修改的画布旋律' });
+  const soloChip = button('正在独听', () => setSolo([]), { icon: 'ear', cls: 'solo-chip', title: '点一下恢复全部声音（S）' });
+  soloChip.append(icon('close'));
+  soloChip.hidden = true;
   const selBar = h('div', { class: 'sel-bar', hidden: true },
-    button('复制', () => board.duplicateSelection(), { icon: 'copy', title: '复制所选（Ctrl+D）' }), button('存为模块组', openSnip, { icon: 'leaf', title: '存进模块库，以后在任何工程里都能再种一组' }), button('删除', () => board.deleteSelection(), { icon: 'trash', title: '删除所选（Delete）' }));
+    soloBtn, freezeBtn, button('复制', () => board.duplicateSelection(), { icon: 'copy', title: '复制所选（Ctrl+D）' }), button('存为模块组', openSnip, { icon: 'leaf', title: '存进模块库，以后在任何工程里都能再种一组' }), button('删除', () => board.deleteSelection(), { icon: 'trash', title: '删除所选（Delete）' }));
   const zoom = h('div', { class: 'zoom' },
     button('放大', () => board.zoomAt(1.25), { icon: 'plus', hideLabel: true }), button('缩小', () => board.zoomAt(0.8), { icon: 'minus', hideLabel: true }), button('看全景（F）', () => board.fit(), { icon: 'fit', hideLabel: true }));
 
   const tour = new Tour(store, board, () => void play(), () => openPresets(), () => writeFlag('visited', '1'), (p) => replace(p));
-  board.el.append(selBar, zoom, tour.el, paletteToggle);
+  board.el.append(soloChip, selBar, zoom, tour.el, paletteToggle);
   root.append(top, rules, h('div', { class: 'stage' }, palette, board.el), scope.el, garden.el);
 
   // ── 界面同步 ──
@@ -443,6 +535,13 @@ export async function startApp(root: HTMLElement): Promise<void> {
   };
   store.subscribe((p, why) => {
     if (why !== 'scene') dirty = true;
+    // 独听的模块没了、断了线，或换了工程，就恢复全部声音
+    if (solo.length) {
+      const still = why === 'load' ? [] : solo.filter((id) => findMod(p, id));
+      const next = still.length && soloView(p, still) ? still : [];
+      if (next.length < solo.length) engine.setSolo((solo = next));
+    }
+    if (solo.length || !soloChip.hidden) syncSolo();
     if (why === 'load') {
       board.resetPlayheads();
       void engine.load(p);
@@ -617,14 +716,15 @@ export async function startApp(root: HTMLElement): Promise<void> {
     refresh();
   }
   function openHelp(): void {
-    const keys: [string, string][] = [['空格', '播放或停止'], ['M', '静音'], ['R', '开始或结束录音'], ['F', '看全景'], ['Ctrl+Z / Ctrl+Shift+Z', '撤销 / 重做'], ['Ctrl+D', '就地复制所选模块'], ['Ctrl+C / Ctrl+V', '复制、粘贴模块，可跨标签页'], ['Ctrl+A', '全选'], ['Delete', '删除所选模块或连线'], ['Shift+拖动空白', '框选'], ['双击空白', '在此处添加模块'], ['双击模块标题', '给模块改名'], ['A–L', '弹奏“键盘输入”模块'], ['Esc', '取消接线或选择'], ['点小节号', '跳到任意小节播放']];
+    const keys: [string, string][] = [['空格', '播放或停止'], ['M', '静音'], ['R', '开始或结束录音'], ['F', '看全景'], ['S', '独听所选模块，再按恢复'], ['方向键', '挪动所选模块，按住 Shift 走大步'], ['Ctrl+Z / Ctrl+Shift+Z', '撤销 / 重做'], ['Ctrl+S', '打开“工程”：存档、导出、分享'], ['Ctrl+D', '就地复制所选模块'], ['Ctrl+C / Ctrl+V', '复制、粘贴模块，可跨标签页'], ['Ctrl+A', '全选'], ['Delete', '删除所选模块或连线'], ['Shift+拖动空白', '框选'], ['双击空白', '在此处添加模块'], ['双击模块标题', '给模块改名'], ['A–L', '弹奏“键盘输入”模块，按住延音，MIDI 踏板也认（此时 F、S 用来弹奏）'], ['Esc', '取消接线或选择'], ['点小节号', '跳到任意小节播放']];
     const d = dialog('怎么玩',
       h('div', { class: 'legend' },
         h('p', {}, h('i', { class: 'dot sig-note' }), h('b', {}, '音符线'), '告诉别人“现在唱哪个音”，从音序器出发。'),
         h('p', {}, h('i', { class: 'dot sig-audio' }), h('b', {}, '声音线'), '真正听得见的声音，最终要流到主输出。'),
         h('p', {}, h('i', { class: 'dot sig-cv' }), h('b', {}, '控制线'), '看不见的手，替你转动别的模块的旋钮。')),
-      h('p', {}, '从圆点拖到圆点就能接线；线头丢在空地上，可以直接种下新模块。从已接好的输入口往外拖，会把线拔出来。点一下线，再点中间的叉可以剪断。'),
+      h('p', {}, '从圆点拖到圆点就能接线；线头丢在空地上，可以直接种下新模块。从已接好的输入口往外拖，会把线拔出来。把鼠标移到线上（触屏点一下），点叉可以剪断，点加号可以在中间插进一个效果。'),
       h('p', {}, '旋钮上下拖动，双击复位，点数值可以直接输入，右键可绑定 MIDI 旋钮。'),
+      h('p', {}, '听到喜欢的一段，点选那个音序器，再点“定格旋律”：刚才的 16 步会变成一块可以逐格修改的画布，一直循环。自己弹的也行。'),
       h('div', { class: 'row' }, button('重新走一遍三步引导', () => { d.close(); tour.start(); }, { cls: 'primary' })),
       h('h3', {}, '快捷键'), h('dl', { class: 'keys' }, ...keys.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       h('h3', {}, '模块图鉴'), h('div', { class: 'guide' }, ...MODULES.map((m) => h('p', { class: CATEGORY_CLASS[m.category] }, flower(m.petals, ''), h('span', {}, h('b', {}, m.name), m.hint)))));
@@ -652,6 +752,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
         toggle();
       } else if (e.key.toLowerCase() === 'm') engine.setMuted(!engine.muted);
       else if (e.key.toLowerCase() === 'r') void toggleRecord();
+      else typeKey(e.key.toLowerCase());
       return;
     }
     if (t.closest('input:not([type=range]),textarea,select')) return;
@@ -680,15 +781,30 @@ export async function startApp(root: HTMLElement): Promise<void> {
       if (!e.repeat) toggle();
     } else if (key === 'delete' || key === 'backspace') board.deleteSelection();
     else if (key === 'escape') board.cancel();
+    else if (key.startsWith('arrow')) {
+      if (t.closest('input')) return;
+      const by = e.shiftKey ? 32 : 8;
+      if (board.nudge(key === 'arrowleft' ? -by : key === 'arrowright' ? by : 0, key === 'arrowup' ? -by : key === 'arrowdown' ? by : 0)) e.preventDefault();
+    }
     else if (!e.repeat) {
-      const deg = 'asdfghjkl'.indexOf(key);
-      const keys = store.project.mods.filter((m) => m.type === 'keys');
-      if (deg >= 0 && keys.length) keys.forEach((m) => keyDegree(m.id, deg));
-      else if (key === 'm') engine.setMuted(!engine.muted);
+      if (typeKey(key)) return;
+      if (key === 'm') engine.setMuted(!engine.muted);
       else if (key === 'f') board.fit();
       else if (key === 'r') void toggleRecord();
+      else if (key === 's') toggleSolo();
     }
   });
+  window.addEventListener('keyup', (e) => {
+    liftKey(e.key.toLowerCase());
+    if (e.key.startsWith('Arrow')) store.seal();
+  });
+  // 切走窗口后收不到松手，别让音一直响着
+  window.addEventListener('blur', () => liftWhere((key) => !isMidi(key)));
+  // 用鼠标选完下拉框就交还焦点，否则空格会再次打开它，而不是播放
+  let picking: Element | null = null;
+  window.addEventListener('pointerdown', (e) => { picking = (e.target as Element).closest?.('select') ?? null; }, true);
+  window.addEventListener('keydown', () => { picking = null; }, true);
+  window.addEventListener('change', (e) => { if (e.target === picking && !picking?.closest('dialog')) (picking as HTMLElement | null)?.blur(); });
   const busy = (e: Event) => !!document.querySelector('dialog[open]') || garden.open || !!(e.target as Element | null)?.closest?.('input,textarea,select');
   window.addEventListener('copy', (e) => {
     const text = busy(e) ? null : board.copyText();
